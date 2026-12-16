@@ -744,8 +744,8 @@ export function ensureDefaultProfile(): MasterProfile {
   `).run(
     DEFAULT_PROFILE_ID,
     'Mestre Principal',
-    '👑',
-    '#cc001e',
+    'crown',
+    '#ffffff',
     'Perfil padrão com as playlists e cenas iniciais da mesa.',
     now
   );
@@ -754,8 +754,8 @@ export function ensureDefaultProfile(): MasterProfile {
     getProfileById(DEFAULT_PROFILE_ID) || {
       id: DEFAULT_PROFILE_ID,
       name: 'Mestre Principal',
-      avatar: '👑',
-      color: '#cc001e',
+      avatar: 'crown',
+      color: '#ffffff',
       description: 'Perfil padrão com as playlists e cenas iniciais da mesa.',
       playlistCount: 0,
       sceneCount: 0,
@@ -769,8 +769,8 @@ export function initSchema(): void {
     CREATE TABLE IF NOT EXISTS master_profiles (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
-      avatar TEXT NOT NULL DEFAULT '🎭',
-      color TEXT NOT NULL DEFAULT '#cc001e',
+      avatar TEXT NOT NULL DEFAULT 'user',
+      color TEXT NOT NULL DEFAULT '#ffffff',
       description TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL
     );
@@ -868,8 +868,8 @@ export function mapProfileRow(row: MasterProfileRow): MasterProfile {
   return {
     id: row.id,
     name: row.name,
-    avatar: row.avatar || '🎭',
-    color: row.color || '#cc001e',
+    avatar: row.avatar || 'user',
+    color: row.color || '#ffffff',
     description: row.description || '',
     playlistCount: plCountRow?.total ?? 0,
     sceneCount: scCountRow?.total ?? 0,

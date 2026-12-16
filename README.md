@@ -41,7 +41,7 @@ ambiencia/
 ## Como Rodar Localmente
 
 ### Pré-requisitos
-- **Node.js 22.5+** (usa `node:sqlite` nativo, sem precisar compilar `better-sqlite3`).
+- **Node.js 22.5+** (usa `node:sqlite` nativo, sem dependências nativas externas).
 
 ### 1. Instalar dependências e configurar ambiente
 ```bash
@@ -63,10 +63,16 @@ npm run build
 npm run start        # Serve API + Socket.IO + SPA compilada em http://localhost:3001
 ```
 
+### 4. Verificação automatizada contra emojis
+```bash
+npm run lint:emoji   # Falha se qualquer emoji Unicode ou símbolo-ícone de texto voltar ao repositório
+```
+
 ---
 
 ## Funcionalidades Principais
 
+- **Cenas iniciais de exemplo:** Floresta, Batalha, Taverna, Mar, Suspense e Chuva (identificadas por ícones SVG monocromáticos e atalhos numéricos `1`–`6`).
 - **Perfis de Mestre + Senha Universal:** uma senha universal (`HOST_PASSWORD`) libera o modo Mestre; dentro dele, cada mestre cria e alterna seu próprio perfil com **playlists e cenas separadas**, compartilhando a mesma Biblioteca de faixas.
 - **Sincronização em Tempo Real:** `Socket.IO` com compensação de offset de relógio (`clock:ping`/`clock:pong`), `stateVersion` monotônico contra condições de corrida, auto-advance no servidor e presença real separando **Mestre online** (`hostOnline`) de **ouvintes** (`listenerCount`).
 - **Persistência em Nuvem (Upstash Redis) + Backup JSON:** com `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN` configurados, todas as alterações em perfis, músicas por link (YouTube / YouTube Music), playlists e cenas são sincronizadas automaticamente e restauradas no boot após hibernação. A aba **Biblioteca** também oferece **Exportar/Importar JSON** manual (modos *Mesclar* ou *Substituir*).

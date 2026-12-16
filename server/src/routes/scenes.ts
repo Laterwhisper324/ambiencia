@@ -32,8 +32,8 @@ scenesRouter.post('/', requireHostAuth, (req: Request, res: Response) => {
   const profileScenes = getAllScenes(resolvedProfileId);
   const id = `scene-${crypto.randomUUID()}`;
   const now = new Date().toISOString();
-  const safeEmoji = typeof emoji === 'string' && emoji.trim() ? emoji.trim().slice(0, 8) : '🎭';
-  const safeColor = typeof color === 'string' && color.trim() ? color.trim().slice(0, 24) : '#10b981';
+  const safeEmoji = typeof emoji === 'string' && emoji.trim() ? emoji.trim().slice(0, 8) : 'spark';
+  const safeColor = typeof color === 'string' && color.trim() ? color.trim().slice(0, 24) : '#ffffff';
   const safePlaylistId = typeof playlistId === 'string' && playlistId ? playlistId : null;
   const safeAmbientId = typeof ambientTrackId === 'string' && ambientTrackId ? ambientTrackId : null;
   const safeAmbientVol =

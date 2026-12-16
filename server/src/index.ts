@@ -194,17 +194,17 @@ if (!process.env.VERCEL) {
     const syncStatus = getCloudSyncStatus();
     server.listen(config.port, '0.0.0.0', () => {
       console.log(`========================================================`);
-      console.log(`🎵 Ambiência Server rodando na porta ${config.port}`);
-      console.log(`📁 Upload Dir: ${config.uploadDir} (Provider: ${config.storageProvider})`);
-      console.log(`🗄️  SQLite DB:  ${config.databasePath}`);
+      console.log(`[server] Ambiência Server rodando na porta ${config.port}`);
+      console.log(`[storage] Upload Dir: ${config.uploadDir} (Provider: ${config.storageProvider})`);
+      console.log(`[db] SQLite DB: ${config.databasePath}`);
       console.log(
-        `☁️  Cloud Sync: ${
+        `[cloud] Cloud Sync: ${
           syncStatus.enabled
-            ? `Upstash Redis (Ativo${syncStatus.hydratedFromCloud ? ' • Restaurado da nuvem' : ''})`
+            ? `Upstash Redis (Ativo${syncStatus.hydratedFromCloud ? ' - Restaurado da nuvem' : ''})`
             : 'Desativado (apenas local + backup JSON manual)'
         }`
       );
-      console.log(`🔑 Senha Anfitrião: [Protegida]`);
+      console.log(`[auth] Senha Anfitrião: [Protegida]`);
       console.log(`========================================================`);
     });
   });
