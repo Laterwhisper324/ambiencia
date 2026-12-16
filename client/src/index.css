@@ -43,8 +43,11 @@
   --font-display: 'Pixelify Sans';
   --font-sans: 'Inter';
 
-  /* Curvas e duracoes de movimento */
-  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+  /* Curvas e duracoes de movimento (Emil Kowalski design-eng) */
+  --ease-ui: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --dur-fast: 150ms;
   --dur-mid: 220ms;
 }
@@ -99,7 +102,7 @@ body {
 }
 
 .btn-primary:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 .btn-primary:disabled {
@@ -132,7 +135,7 @@ body {
 }
 
 .btn-outline:active:not(:disabled) {
-  transform: scale(0.985);
+  transform: scale(0.97);
 }
 
 .btn-outline:disabled {
@@ -183,6 +186,40 @@ body {
 .ui-card-interactive:hover {
   background-color: var(--surface-2);
   border-color: var(--border-strong);
+}
+
+/* Press tatil + spotlight monocromatico (ReactBits/Bencho) apenas em pointer fine */
+.scene-pad-press {
+  transition: transform 140ms var(--ease-out);
+}
+
+.scene-pad-press:active {
+  transform: scale(0.97);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .spotlight-card {
+    position: relative;
+  }
+
+  .spotlight-card::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    border-radius: 2px;
+    background: radial-gradient(
+      220px circle at var(--spot-x, -200px) var(--spot-y, -200px),
+      var(--dot-active),
+      transparent 70%
+    );
+    opacity: 0;
+    transition: opacity var(--dur-mid) var(--ease-out);
+  }
+
+  .spotlight-card:hover::after {
+    opacity: 1;
+  }
 }
 
 .modal-scrim {
