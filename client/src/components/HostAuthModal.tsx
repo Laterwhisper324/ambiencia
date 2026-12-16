@@ -1,9 +1,15 @@
-import React, { useId } from 'react';
-import { Lock, UserCog, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Lock, Plus, X, AlertCircle, ArrowUpRight } from 'lucide-react';
 import type { MasterProfile } from '../types';
-import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
+import {
+  PROFILE_ICON_PRESETS,
+  ProfileIcon,
+  containsEmoji,
+  stripEmoji,
+  stripEmojiInput,
+} from '../utils/icons';
 
-interface Props {
+interface HostAuthModalProps {
   open: boolean;
   step: 'password' | 'profile';
   passwordInput: string;
@@ -22,7 +28,7 @@ interface Props {
   onClose: () => void;
 }
 
-export const HostAuthModal: React.FC<Props> = ({
+export const HostAuthModal: React.FC<HostAuthModalProps> = ({
   open,
   step,
   passwordInput,
@@ -40,15 +46,53 @@ export const HostAuthModal: React.FC<Props> = ({
   onSubmitQuickProfile,
   onClose,
 }) => {
-  const titleId = useId();
-  const dialogRef = useDialogAccessibility(open, onClose);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const [emojiStrippedHint, setEmojiStrippedHint] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setEmojiStrippedHint(false);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
+  const handleQuickNameChange = (raw: string) => {
+    if (containsEmoji(raw)) {
+      setEmojiStrippedHint(true);
+      onQuickProfileNameChange(stripEmojiInput(raw));
+    } else {
+      onQuickProfileNameChange(raw);
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
-      onClick={(e) => {
+      className="fixed inset-0 z-50 flex items-center justify-center modal-scrim p-4"
+      onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
@@ -56,120 +100,123 @@ export const HostAuthModal: React.FC<Props> = ({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        className="w-full max-w-md rounded-xl border border-border-default bg-bg-surface p-6 space-y-4 shadow-card-elevated"
+        aria-labelledby="host-auth-title"
+        className={`w-full rounded-sharp border border-border-strong bg-bg-surface p-6 text-ink-primary space-y-5 ${
+          step === 'profile' ? 'max-w-lg' : 'max-w-md'
+        }`}
       >
-        <div className="flex items-center justify-between border-b border-border-subtle pb-3">
-          <h2
-            id={titleId}
-            className="font-display text-base font-bold text-ink-primary flex items-center gap-2"
-          >
-            {step === 'password' ? (
-              <>
-                <Lock className="w-4 h-4 text-accent-text" aria-hidden="true" />
-                Autenticação do Mestre
-              </>
-            ) : (
-              <>
-                <UserCog className="w-4 h-4 text-accent-text" aria-hidden="true" />
-                Selecione seu Perfil de Mestre
-              </>
-            )}
-          </h2>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <span className="w-10 h-10 rounded-sharp border border-border-default bg-bg-base flex items-center justify-center text-ink-primary shrink-0">
+              <Lock className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+            </span>
+            <div>
+              <h2
+                id="host-auth-title"
+                className="font-display text-xl uppercase tracking-wide text-ink-primary"
+              >
+                {step === 'password'
+                  ? 'Acesso do Mestre'
+                  : 'Escolha seu perfil'}
+              </h2>
+              <p className="text-xs text-ink-muted mt-0.5">
+                {step === 'password'
+                  ? 'Informe a senha universal de mestre para liberar o controle da sala.'
+                  : 'Cada mestre possui playlists e cenas separadas na mesma biblioteca.'}
+              </p>
+            </div>
+          </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Fechar modal de autenticação"
-            className="taste-btn p-1.5 rounded-md text-ink-secondary hover:text-ink-primary hover:bg-bg-hover"
+            className="ui-transition rounded-sharp p-1.5 text-ink-muted hover:text-ink-primary hover:bg-bg-surface-2"
           >
-            <X className="w-4 h-4" aria-hidden="true" />
+            <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
 
         {authError && (
           <div
             role="alert"
-            className="rounded-lg border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs text-ink-primary"
+            className="rounded-sharp border border-dashed border-border-strong bg-bg-base px-3.5 py-2.5 text-xs text-ink-primary flex items-center gap-2"
           >
-            {authError}
+            <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+            <span>{authError}</span>
           </div>
         )}
 
         {step === 'password' ? (
-          <>
-            <p className="text-xs text-ink-secondary leading-relaxed">
-              Informe a senha universal de mestre para liberar o painel de controle e escolher o seu perfil de playlists.
-            </p>
-
-            <form onSubmit={onSubmitPassword} className="space-y-4">
+          <form onSubmit={onSubmitPassword} className="space-y-4">
+            <div>
+              <label
+                htmlFor="host-password-input"
+                className="block text-xs font-medium text-ink-muted mb-2"
+              >
+                Senha universal
+              </label>
               <input
+                id="host-password-input"
                 type="password"
-                aria-label="Senha universal de mestre"
                 value={passwordInput}
                 onChange={(e) => onPasswordChange(e.target.value)}
-                placeholder="Senha universal de mestre"
-                className="w-full rounded-lg border border-border-default bg-bg-base px-4 py-2.5 text-sm text-ink-primary placeholder-ink-muted focus:border-accent"
+                placeholder="Digite a senha do mestre"
+                className="w-full rounded-sharp border border-border-default bg-bg-base px-3.5 py-2.5 text-sm text-ink-primary placeholder-ink-dim focus:border-border-strong"
                 autoFocus
               />
-              <div className="flex justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="taste-btn rounded-lg border border-border-default bg-bg-elevated px-4 py-2 text-xs font-semibold text-ink-secondary hover:text-ink-primary"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  className="taste-btn rounded-lg bg-accent hover:bg-accent-hover px-5 py-2 text-xs font-bold text-white shadow-brand-glow-sm"
-                >
-                  Continuar
-                </button>
-              </div>
-            </form>
-          </>
-        ) : (
-          <div className="space-y-4">
-            <p className="text-xs text-ink-secondary leading-relaxed">
-              Senha confirmada! Escolha qual perfil de mestre você vai usar nesta sessão (cada perfil mantém suas playlists e cenas separadas):
-            </p>
+            </div>
 
-            <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-              {profiles.map((profile) => {
-                const isLastUsed = profile.id === activeProfileId;
+            <div className="divider-dotted pt-4 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-outline px-4 py-2 text-xs uppercase"
+              >
+                Continuar ouvindo
+              </button>
+              <button
+                type="submit"
+                className="btn-primary px-5 py-2 text-xs uppercase"
+              >
+                <span>Entrar como mestre</span>
+                <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            </div>
+          </form>
+        ) : (
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-60 overflow-y-auto pr-1">
+              {profiles.map((prof) => {
+                const isLastUsed = prof.id === activeProfileId;
+                const safeName = stripEmoji(prof.name) || 'Mestre';
                 return (
                   <button
-                    key={profile.id}
+                    key={prof.id}
                     type="button"
-                    onClick={() => onSelectProfile(profile.id)}
-                    className={`taste-card w-full text-left rounded-lg border px-3.5 py-2.5 flex items-center justify-between gap-3 ${
+                    onClick={() => onSelectProfile(prof.id)}
+                    className={`ui-transition text-left rounded-sharp border p-3 flex items-center gap-3 ${
                       isLastUsed
-                        ? 'border-accent bg-accent/15'
-                        : 'border-border-subtle bg-bg-base hover:border-accent/60 hover:bg-bg-elevated'
+                        ? 'border-border-strong bg-bg-surface-2'
+                        : 'border-border-default bg-bg-base hover:border-border-strong hover:bg-bg-surface-2'
                     }`}
                   >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <span
-                        className="w-9 h-9 rounded-md flex items-center justify-center text-lg border shrink-0"
-                        style={{
-                          backgroundColor: `${profile.color || '#cc001e'}18`,
-                          borderColor: `${profile.color || '#cc001e'}55`,
-                        }}
-                        aria-hidden="true"
-                      >
-                        {profile.avatar}
+                    <span
+                      className={`w-9 h-9 rounded-sharp flex items-center justify-center shrink-0 border ${
+                        isLastUsed
+                          ? 'bg-accent text-accent-ink border-accent'
+                          : 'bg-bg-surface text-ink-primary border-border-default'
+                      }`}
+                    >
+                      <ProfileIcon value={prof.avatar} className="w-4 h-4" />
+                    </span>
+                    <span className="min-w-0 flex-1 block">
+                      <span className="block text-sm font-semibold text-ink-primary truncate">
+                        {safeName}
                       </span>
-                      <span className="min-w-0 block">
-                        <span className="block text-xs font-bold text-ink-primary truncate">
-                          {profile.name}
-                        </span>
-                        <span className="block text-[11px] font-mono tabular-nums text-ink-secondary">
-                          {profile.playlistCount ?? 0} playlists · {profile.sceneCount ?? 0} cenas
-                        </span>
+                      <span className="block text-xs tabular-nums text-ink-dim">
+                        {prof.playlistCount} pl · {prof.sceneCount} cenas
                       </span>
                     </span>
-                    <span className="text-xs font-semibold text-accent-text shrink-0">Entrar</span>
                   </button>
                 );
               })}
@@ -177,41 +224,60 @@ export const HostAuthModal: React.FC<Props> = ({
 
             <form
               onSubmit={onSubmitQuickProfile}
-              className="pt-3 border-t border-border-subtle space-y-2.5"
+              className="divider-dotted pt-4 space-y-3"
             >
-              <span className="block text-xs font-semibold text-ink-secondary">
-                Ou criar novo perfil de mestre:
-              </span>
-              <div className="flex items-center gap-2">
-                <select
-                  aria-label="Ícone do novo perfil"
-                  value={quickProfileAvatar}
-                  onChange={(e) => onQuickProfileAvatarChange(e.target.value)}
-                  className="rounded-lg border border-border-default bg-bg-base px-2 py-2 text-base focus:border-accent"
-                  title="Ícone do perfil"
-                >
-                  {['🧙', '👑', '🐉', '⚔️', '🎲', '🦇', '🕯️', '🔮'].map((em) => (
-                    <option key={em} value={em}>
-                      {em}
-                    </option>
-                  ))}
-                </select>
+              <label
+                htmlFor="quick-profile-name-input"
+                className="block text-xs font-medium text-ink-muted"
+              >
+                Ou crie um perfil rápido agora
+              </label>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {PROFILE_ICON_PRESETS.slice(0, 8).map(({ key, label, Icon }) => {
+                  const selected = quickProfileAvatar === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => onQuickProfileAvatarChange(key)}
+                      aria-label={`Ícone ${label}`}
+                      aria-pressed={selected}
+                      title={label}
+                      className={`ui-transition w-8 h-8 rounded-sharp flex items-center justify-center border ${
+                        selected
+                          ? 'bg-accent text-accent-ink border-accent'
+                          : 'bg-bg-base text-ink-muted border-border-default hover:border-border-strong hover:text-ink-primary'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex gap-2">
                 <input
+                  id="quick-profile-name-input"
                   type="text"
-                  aria-label="Nome do novo perfil de mestre"
                   value={quickProfileName}
-                  onChange={(e) => onQuickProfileNameChange(e.target.value)}
-                  placeholder="Nome do novo mestre..."
-                  className="flex-1 rounded-lg border border-border-default bg-bg-base px-3 py-2 text-xs text-ink-primary placeholder-ink-muted focus:border-accent"
+                  onChange={(e) => handleQuickNameChange(e.target.value)}
+                  placeholder="Nome do mestre ou campanha"
+                  maxLength={60}
+                  className="flex-1 rounded-sharp border border-border-default bg-bg-base px-3 py-2 text-sm text-ink-primary placeholder-ink-dim focus:border-border-strong"
                 />
                 <button
                   type="submit"
-                  disabled={!quickProfileName.trim() || creatingQuickProfile}
-                  className="taste-btn rounded-lg bg-accent hover:bg-accent-hover px-3.5 py-2 text-xs font-bold text-white disabled:opacity-40"
+                  disabled={creatingQuickProfile || !quickProfileName.trim()}
+                  className="btn-primary px-4 py-2 text-xs uppercase"
                 >
-                  {creatingQuickProfile ? '...' : 'Criar'}
+                  <Plus className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  {creatingQuickProfile ? 'Criando...' : 'Criar'}
                 </button>
               </div>
+              {emojiStrippedHint && (
+                <p className="text-xs text-ink-dim">
+                  Emojis não são suportados no nome e foram removidos.
+                </p>
+              )}
             </form>
           </div>
         )}

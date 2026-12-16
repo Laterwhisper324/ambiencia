@@ -1,9 +1,19 @@
 import React from 'react';
-import { Edit3, Plus, Sparkles, Trash2 } from 'lucide-react';
+import {
+  ArrowUpRight,
+  CloudRain,
+  Disc3,
+  ListMusic,
+  Pencil,
+  Plus,
+  Trash2,
+} from 'lucide-react';
 import type { Playlist, RoomPlaybackState, SceneButton, Track } from '../types';
 import { useFeedback } from './FeedbackContext';
+import { SceneIcon, stripEmoji } from '../utils/icons';
+import { EqualizerBars } from './EqualizerBars';
 
-interface Props {
+interface SceneGridViewProps {
   scenes: SceneButton[];
   playlists: Playlist[];
   tracks: Track[];
@@ -18,7 +28,7 @@ interface Props {
   onOpenPlaylistEditor: (playlistId: string) => void;
 }
 
-export const SceneGridView: React.FC<Props> = ({
+export const SceneGridView: React.FC<SceneGridViewProps> = ({
   scenes,
   playlists,
   tracks,
@@ -35,218 +45,261 @@ export const SceneGridView: React.FC<Props> = ({
   const { confirm, toast } = useFeedback();
 
   return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-ink-primary flex items-center gap-3">
-            <span>Painel de Cenas</span>
-            {isCrossfading && (
-              <span className="text-xs font-mono rounded-full bg-accent/20 border border-accent/40 text-ink-primary px-3 py-0.5">
-                Crossfade ativo
-              </span>
-            )}
+    <div className="space-y-10">
+      {/* Cabecalho da secao de cenas */}
+      <div className="flex items-end justify-between gap-6">
+        <div className="space-y-1.5">
+          <h1 className="font-display text-3xl xl:text-4xl uppercase tracking-wide text-ink-primary leading-none">
+            Botões de Cena
           </h1>
-          <p className="text-xs text-ink-secondary mt-1">
-            Dispare cenas no clique ou pelas teclas{' '}
-            <kbd className="px-1.5 py-0.5 rounded bg-bg-elevated border border-border-default font-mono text-ink-primary">
-              1
-            </kbd>{' '}
-            a{' '}
-            <kbd className="px-1.5 py-0.5 rounded bg-bg-elevated border border-border-default font-mono text-ink-primary">
-              9
-            </kbd>
-            , e use{' '}
-            <kbd className="px-1.5 py-0.5 rounded bg-bg-elevated border border-border-default font-mono text-ink-primary">
-              Espaço
-            </kbd>{' '}
-            para pausar ou retomar.
+          <p className="text-sm text-ink-muted">
+            Clique em uma cena ou pressione as teclas 1 a 9 para alternar a atmosfera. Use Espaço para pausar ou retomar.
           </p>
         </div>
 
         <button
           type="button"
           onClick={onCreateScene}
-          className="taste-btn inline-flex items-center gap-2 rounded-lg bg-accent hover:bg-accent-hover text-white font-bold px-5 py-2.5 text-xs shadow-brand-glow"
+          className="btn-primary px-4 py-2.5 text-xs uppercase shrink-0"
         >
-          <Plus className="w-4 h-4" aria-hidden="true" />
-          Novo botão de cena
+          <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+          <span>Nova cena</span>
         </button>
       </div>
 
-      {scenes.length === 0 ? (
-        <div className="rounded-xl border border-border-default bg-bg-surface p-12 text-center">
-          <Sparkles className="w-8 h-8 text-accent-text mx-auto mb-2" aria-hidden="true" />
-          <p className="text-sm text-ink-primary font-bold">Nenhum botão de cena cadastrado</p>
-          <p className="text-xs text-ink-secondary mt-1">
-            Crie botões como Floresta, Batalha ou Taverna para conduzir a atmosfera da sua mesa.
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-3 gap-4">
-          {scenes.map((scene, index) => {
-            const isActive = roomState?.activeSceneId === scene.id && roomState?.isPlaying;
-            const isSelectedScene = roomState?.activeSceneId === scene.id;
-            const linkedPlaylist = playlists.find((p) => p.id === scene.playlistId);
-            const linkedAmbient = tracks.find((t) => t.id === scene.ambientTrackId);
-            const shortcut = scene.shortcutKey ?? (index < 9 ? index + 1 : null);
+      {/* Grade de pads de cena (ativo em inversao branco/preto) */}
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+        {scenes.map((scene) => {
+          const isActive = roomState?.activeSceneId === scene.id;
+          const isScenePlaying = isActive && Boolean(roomState?.isPlaying);
+          const linkedPlaylist = playlists.find((p) => p.id === scene.playlistId);
+          const linkedAmbient = tracks.find((t) => t.id === scene.ambientTrackId);
+          const safeSceneName = stripEmoji(scene.name) || 'Cena';
+          const safePlaylistName = stripEmoji(linkedPlaylist?.name);
+          const safeAmbientTitle = stripEmoji(linkedAmbient?.title);
 
-            return (
-              <div
-                key={scene.id}
-                className={`taste-card group relative rounded-xl border-2 p-5 overflow-hidden ${
-                  isActive
-                    ? 'bg-accent/10 border-accent scene-active-glow'
-                    : isSelectedScene
-                    ? 'bg-bg-elevated border-accent'
-                    : 'border-border-subtle bg-bg-surface hover:border-border-strong hover:bg-bg-elevated'
-                }`}
-              >
-                <div
-                  className="pointer-events-none absolute -right-6 -top-6 w-32 h-32 rounded-full blur-2xl opacity-15 group-hover:opacity-25 transition-opacity duration-200"
-                  style={{ backgroundColor: scene.color || '#cc001e' }}
-                  aria-hidden="true"
-                />
+          return (
+            <div
+              key={scene.id}
+              className={`group relative rounded-sharp border ui-transition ${
+                isActive
+                  ? 'bg-accent text-accent-ink border-accent'
+                  : 'bg-bg-surface text-ink-primary border-border-default hover:bg-bg-surface-2 hover:border-border-strong'
+              }`}
+            >
+              {/* Barra superior de utilidades: atalho numerico + acoes de edicao */}
+              <div className="flex items-center justify-between px-4 pt-3.5">
+                <span
+                  className={`font-display text-sm tabular-nums ${
+                    isActive ? 'text-accent-ink' : 'text-ink-dim'
+                  }`}
+                >
+                  {scene.shortcutKey ? `0${scene.shortcutKey}` : '--'}
+                </span>
 
-                <div className="relative z-10 flex items-start justify-between gap-2">
+                <div className="flex items-center gap-1">
+                  {isActive && (
+                    <span className="inline-flex items-center gap-1.5 mr-1 text-xs font-semibold text-accent-ink">
+                      <EqualizerBars active={isScenePlaying} />
+                      <span>{isScenePlaying ? 'No ar' : 'Ativa'}</span>
+                    </span>
+                  )}
                   <button
                     type="button"
-                    onClick={() => onTriggerScene(scene.id)}
-                    className="flex items-center gap-3.5 min-w-0 flex-1 text-left rounded-lg"
-                    aria-label={`Disparar cena ${scene.name}${
-                      shortcut ? ` (atalho tecla ${shortcut})` : ''
+                    onClick={() => onEditScene(scene)}
+                    className={`ui-transition p-1.5 rounded-sharp ${
+                      isActive
+                        ? 'text-accent-ink/70 hover:text-accent-ink hover:bg-black/10'
+                        : 'text-ink-muted hover:text-ink-primary hover:bg-bg-base opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                    }`}
+                    title={`Editar cena ${safeSceneName}`}
+                    aria-label={`Editar cena ${safeSceneName}`}
+                  >
+                    <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const accepted = await confirm({
+                        title: 'Excluir cena',
+                        message: `Deseja remover o botão de cena "${safeSceneName}"?`,
+                        confirmLabel: 'Excluir',
+                        danger: true,
+                      });
+                      if (!accepted) return;
+                      try {
+                        await onDeleteScene(scene);
+                        toast(`Cena "${safeSceneName}" removida.`, 'info');
+                      } catch (err) {
+                        toast(
+                          err instanceof Error ? err.message : 'Erro ao excluir cena.',
+                          'error'
+                        );
+                      }
+                    }}
+                    className={`ui-transition p-1.5 rounded-sharp ${
+                      isActive
+                        ? 'text-accent-ink/70 hover:text-accent-ink hover:bg-black/10'
+                        : 'text-ink-muted hover:text-ink-primary hover:bg-bg-base opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                    }`}
+                    title={`Excluir cena ${safeSceneName}`}
+                    aria-label={`Excluir cena ${safeSceneName}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Botao principal de disparo da cena */}
+              <button
+                type="button"
+                onClick={() => onTriggerScene(scene.id)}
+                aria-pressed={isActive}
+                className="w-full text-left px-4 pt-4 pb-5 flex flex-col justify-between min-h-[124px]"
+              >
+                <div className="flex items-center gap-3 mb-4">
+                  <span
+                    className={`w-10 h-10 rounded-sharp border flex items-center justify-center shrink-0 ${
+                      isActive
+                        ? 'border-accent-ink/25 bg-accent-ink/5 text-accent-ink'
+                        : 'border-border-default bg-bg-base text-ink-primary'
                     }`}
                   >
-                    <span
-                      className="w-14 h-14 rounded-lg flex items-center justify-center text-3xl shrink-0 border border-border-default bg-bg-base"
-                      aria-hidden="true"
-                    >
-                      {scene.emoji}
+                    <SceneIcon value={scene.emoji} className="w-5 h-5" strokeWidth={1.5} />
+                  </span>
+
+                  <span className="font-display text-2xl uppercase tracking-wide leading-tight truncate">
+                    {safeSceneName}
+                  </span>
+                </div>
+
+                <div
+                  className={`space-y-1 text-xs ${
+                    isActive ? 'text-accent-ink/80' : 'text-ink-muted'
+                  }`}
+                >
+                  <p className="flex items-center gap-1.5 truncate">
+                    <ListMusic className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                    <span className="truncate">
+                      {safePlaylistName || 'Sem playlist vinculada'}
                     </span>
-                    <span className="min-w-0 block">
-                      <span className="flex items-center gap-2">
-                        <span className="font-display text-base font-bold text-ink-primary truncate">
-                          {scene.name}
-                        </span>
-                        {isActive && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent text-white shrink-0">
-                            No ar
-                          </span>
-                        )}
+                  </p>
+                  {linkedAmbient && (
+                    <p className="flex items-center gap-1.5 truncate">
+                      <CloudRain className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                      <span className="truncate">
+                        {safeAmbientTitle} ({Math.round(scene.ambientVolume * 100)}%)
                       </span>
-                      <span className="block text-xs text-ink-secondary mt-0.5 truncate">
-                        {linkedPlaylist ? linkedPlaylist.name : 'Sem playlist associada'}
-                      </span>
-                      {linkedAmbient && (
-                        <span className="block text-xs text-accent-text mt-0.5 truncate font-medium">
-                          Ambiente: {linkedAmbient.title}
+                    </p>
+                  )}
+                </div>
+              </button>
+            </div>
+          );
+        })}
+
+        {scenes.length === 0 && (
+          <div className="col-span-full rounded-sharp border border-dashed border-border-default bg-bg-surface p-12 text-center space-y-3">
+            <p className="font-display text-xl uppercase tracking-wide text-ink-primary">
+              Nenhuma cena criada neste perfil
+            </p>
+            <p className="text-sm text-ink-muted max-w-md mx-auto">
+              Crie botões de cena para disparar playlists e camadas ambiente com um clique ou tecla numérica.
+            </p>
+            <button
+              type="button"
+              onClick={onCreateScene}
+              className="btn-primary px-4 py-2 text-xs uppercase mt-2"
+            >
+              <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+              <span>Criar primeira cena</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Fila da playlist em execucao separada por divisor pontilhado */}
+      {activePlaylist && (
+        <section className="divider-dotted pt-8 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <Disc3
+                className={`w-4 h-4 text-ink-primary shrink-0 ${
+                  isCrossfading ? 'animate-spin' : ''
+                }`}
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+              <h2 className="font-display text-lg uppercase tracking-wide text-ink-primary truncate">
+                Fila ativa: {stripEmoji(activePlaylist.name)}
+              </h2>
+              {isCrossfading && (
+                <span className="rounded-sharp border border-border-strong px-2 py-0.5 text-xs text-ink-primary shrink-0">
+                  Crossfade
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => onOpenPlaylistEditor(activePlaylist.id)}
+              className="btn-outline px-3 py-1.5 text-xs uppercase shrink-0"
+            >
+              <span>Editar ordem</span>
+              <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="rounded-sharp border border-border-default bg-bg-surface divide-y divide-border-default">
+            {activePlaylist.tracks.map((tr, i) => {
+              const isCurrent = roomState?.currentTrack?.id === tr.id;
+              const isTrackPlaying = isCurrent && Boolean(roomState?.isPlaying);
+              const safeTitle = stripEmoji(tr.title) || 'Faixa sem título';
+
+              return (
+                <button
+                  key={`${tr.id}-${i}`}
+                  type="button"
+                  onClick={() => onSelectTrack(tr.id)}
+                  className={`ui-transition w-full px-4 py-3 flex items-center justify-between gap-4 text-left ${
+                    isCurrent
+                      ? 'bg-accent text-accent-ink'
+                      : 'hover:bg-bg-surface-2 text-ink-primary'
+                  }`}
+                >
+                  <span className="flex items-center gap-3.5 min-w-0">
+                    <span className="w-6 flex items-center justify-center shrink-0">
+                      {isCurrent ? (
+                        <EqualizerBars active={isTrackPlaying} />
+                      ) : (
+                        <span className="text-xs tabular-nums text-ink-dim">
+                          {String(i + 1).padStart(2, '0')}
                         </span>
                       )}
                     </span>
-                  </button>
-
-                  <div className="flex flex-col items-end gap-2 shrink-0">
-                    {shortcut && (
-                      <span
-                        className="w-7 h-7 rounded-md border border-border-default bg-bg-base text-xs font-mono font-bold text-ink-primary flex items-center justify-center"
-                        title={`Atalho: Tecla ${shortcut}`}
-                        aria-hidden="true"
-                      >
-                        {shortcut}
-                      </span>
-                    )}
-
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => onEditScene(scene)}
-                        aria-label={`Editar cena ${scene.name}`}
-                        className="taste-btn p-1.5 rounded-md bg-bg-base text-ink-secondary hover:text-ink-primary border border-border-default"
-                        title="Editar cena"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const ok = await confirm({
-                            title: 'Excluir cena',
-                            message: `Deseja excluir a cena "${scene.name}"? As faixas e playlists associadas permanecem intactas.`,
-                            confirmLabel: 'Excluir cena',
-                            danger: true,
-                          });
-                          if (!ok) return;
-                          try {
-                            await onDeleteScene(scene);
-                            toast(`Cena "${scene.name}" excluída.`, 'success');
-                          } catch (err) {
-                            toast(
-                              err instanceof Error ? err.message : 'Erro ao excluir cena.',
-                              'error'
-                            );
-                          }
-                        }}
-                        aria-label={`Excluir cena ${scene.name}`}
-                        className="taste-btn p-1.5 rounded-md bg-bg-base text-accent-text hover:bg-accent/20 border border-border-default"
-                        title="Excluir cena"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-
-      {roomState && roomState.queue.length > 0 && (
-        <div className="rounded-xl border border-border-default bg-bg-surface p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-xs font-bold text-ink-secondary">
-              Fila da playlist atual ({roomState.queue.length} faixas)
-            </h2>
-            {activePlaylist && (
-              <button
-                type="button"
-                onClick={() => onOpenPlaylistEditor(activePlaylist.id)}
-                className="text-xs font-semibold text-accent-text hover:underline"
-              >
-                Editar ou reordenar playlist
-              </button>
-            )}
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            {roomState.queue.map((track, i) => {
-              const isCurrent = roomState.currentTrack?.id === track.id;
-              return (
-                <button
-                  key={`${track.id}-${i}`}
-                  type="button"
-                  onClick={() => onSelectTrack(track.id)}
-                  className={`taste-card flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left ${
-                    isCurrent
-                      ? 'border-accent bg-accent/15 text-ink-primary shadow-brand-glow-sm'
-                      : 'border-border-subtle bg-bg-base hover:border-border-strong text-ink-secondary'
-                  }`}
-                >
-                  <span className="flex items-center gap-2.5 min-w-0">
-                    <span className="text-xs font-mono tabular-nums text-ink-muted w-6 shrink-0">
-                      {i + 1}.
-                    </span>
-                    <span className="text-xs font-semibold truncate text-ink-primary">
-                      {track.title}
+                    <span className="text-sm font-medium truncate">
+                      {safeTitle}
                     </span>
                   </span>
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-bg-elevated border border-border-default text-ink-secondary shrink-0">
-                    {track.sourceType === 'youtube' ? 'YouTube' : 'MP3'}
+
+                  <span
+                    className={`text-xs shrink-0 ${
+                      isCurrent ? 'text-accent-ink/80' : 'text-ink-dim'
+                    }`}
+                  >
+                    {tr.sourceType === 'youtube' ? 'YouTube' : 'MP3'}
                   </span>
                 </button>
               );
             })}
+
+            {activePlaylist.tracks.length === 0 && (
+              <div className="px-4 py-8 text-center text-sm text-ink-muted">
+                Esta playlist ainda não possui faixas. Adicione áudios pela aba Playlists ou Biblioteca.
+              </div>
+            )}
           </div>
-        </div>
+        </section>
       )}
     </div>
   );

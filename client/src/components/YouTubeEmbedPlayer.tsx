@@ -426,10 +426,10 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
 
     return (
       <div
-        className={`fixed bottom-24 left-5 z-30 overflow-hidden rounded-lg border border-border-default bg-bg-base shadow-card-elevated transition-opacity duration-200 ${
+        className={`fixed bottom-24 left-5 z-30 overflow-hidden rounded-sharp border border-border-default bg-bg-base grayscale transition-opacity duration-200 ${
           isVisible
             ? 'w-[200px] h-[200px] opacity-100 pointer-events-auto'
-            : 'w-0 h-0 opacity-0 pointer-events-none border-0 shadow-none'
+            : 'w-0 h-0 opacity-0 pointer-events-none border-0'
         }`}
         aria-hidden={!isVisible}
         title="Player Embutido Oficial do YouTube (IFrame API)"

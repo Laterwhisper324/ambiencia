@@ -1,11 +1,11 @@
-import React, { createContext, useCallback, useContext, useId, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, X, AlertCircle } from 'lucide-react';
-import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
+import { stripEmoji } from '../utils/icons';
 
-export type ToastVariant = 'success' | 'error' | 'warning' | 'info';
+export type ToastVariant = 'info' | 'success' | 'error';
 
 interface ToastItem {
-  id: string;
+  id: number;
   message: string;
   variant: ToastVariant;
 }
@@ -27,170 +27,157 @@ const FeedbackContext = createContext<FeedbackContextValue | null>(null);
 
 export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [confirmState, setConfirmState] = useState<ConfirmOptions | null>(null);
-  const resolverRef = useRef<((accepted: boolean) => void) | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    options: ConfirmOptions;
+    resolve: (value: boolean) => void;
+  } | null>(null);
+  const nextIdRef = useRef(1);
+  const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
 
-  const confirmTitleId = useId();
-  const confirmDescId = useId();
-
-  const dismissToast = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((item) => item.id !== id));
-  }, []);
-
-  const toast = useCallback(
-    (message: string, variant: ToastVariant = 'info') => {
-      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setToasts((prev) => [...prev.slice(-3), { id, message, variant }]);
-      window.setTimeout(() => {
-        dismissToast(id);
-      }, 4500);
-    },
-    [dismissToast]
-  );
-
-  const resolveConfirm = useCallback((accepted: boolean) => {
-    setConfirmState(null);
-    const resolve = resolverRef.current;
-    resolverRef.current = null;
-    if (resolve) resolve(accepted);
+  const toast = useCallback((message: string, variant: ToastVariant = 'info') => {
+    const id = nextIdRef.current++;
+    const safeMessage = stripEmoji(message) || message;
+    setToasts((prev) => [...prev.slice(-3), { id, message: safeMessage, variant }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 4200);
   }, []);
 
   const confirm = useCallback((options: ConfirmOptions): Promise<boolean> => {
-    if (resolverRef.current) {
-      resolverRef.current(false);
-      resolverRef.current = null;
-    }
-    setConfirmState(options);
     return new Promise<boolean>((resolve) => {
-      resolverRef.current = resolve;
+      setConfirmState({ options, resolve });
     });
   }, []);
 
-  const confirmDialogRef = useDialogAccessibility(Boolean(confirmState), () =>
-    resolveConfirm(false)
+  const closeConfirm = useCallback(
+    (result: boolean) => {
+      setConfirmState((current) => {
+        if (current) {
+          current.resolve(result);
+        }
+        return null;
+      });
+    },
+    []
   );
+
+  useEffect(() => {
+    if (!confirmState) return;
+    const focusTimer = window.setTimeout(() => {
+      (confirmState.options.danger ? cancelBtnRef.current : confirmBtnRef.current)?.focus();
+    }, 10);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        closeConfirm(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [confirmState, closeConfirm]);
 
   return (
     <FeedbackContext.Provider value={{ toast, confirm }}>
       {children}
 
-      {/* Accessible Toast Stack */}
+      {/* Toast stack (monochrome, status differentiated by icon + border style) */}
       <div
-        className="fixed top-20 right-6 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"
         aria-live="polite"
+        aria-atomic="false"
+        className="fixed top-16 right-4 z-[60] flex flex-col gap-2 max-w-sm w-full pointer-events-none"
       >
-        {toasts.map((item) => {
-          const styles =
-            item.variant === 'success'
-              ? 'border-status-ok/40 bg-bg-surface text-emerald-200'
-              : item.variant === 'error'
-              ? 'border-accent/50 bg-bg-surface text-ink-primary'
-              : item.variant === 'warning'
-              ? 'border-status-warn/45 bg-bg-surface text-amber-200'
-              : 'border-border-strong bg-bg-surface text-ink-primary';
-
-          const Icon =
-            item.variant === 'success'
-              ? CheckCircle2
-              : item.variant === 'error'
-              ? AlertCircle
-              : item.variant === 'warning'
-              ? AlertTriangle
-              : Info;
-
-          const iconColor =
-            item.variant === 'success'
-              ? 'text-status-ok'
-              : item.variant === 'error'
-              ? 'text-accent-text'
-              : item.variant === 'warning'
-              ? 'text-status-warn'
-              : 'text-status-info';
-
-          return (
-            <div
-              key={item.id}
-              role={item.variant === 'error' ? 'alert' : 'status'}
-              className={`pointer-events-auto flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-xs shadow-card-elevated ${styles}`}
+        {toasts.map((item) => (
+          <div
+            key={item.id}
+            role={item.variant === 'error' ? 'alert' : 'status'}
+            className={`pointer-events-auto flex items-start gap-2.5 rounded-sharp px-3.5 py-2.5 text-xs bg-bg-surface text-ink-primary border ${
+              item.variant === 'error'
+                ? 'border-dashed border-border-strong'
+                : item.variant === 'success'
+                ? 'border-border-strong'
+                : 'border-border-default'
+            }`}
+          >
+            {item.variant === 'error' ? (
+              <AlertCircle
+                className="w-4 h-4 shrink-0 text-ink-primary mt-0.5"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+            ) : item.variant === 'success' ? (
+              <CheckCircle2
+                className="w-4 h-4 shrink-0 text-ink-primary mt-0.5"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+            ) : (
+              <Info
+                className="w-4 h-4 shrink-0 text-ink-muted mt-0.5"
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
+            )}
+            <span className="flex-1 leading-relaxed">{item.message}</span>
+            <button
+              type="button"
+              onClick={() => setToasts((prev) => prev.filter((t) => t.id !== item.id))}
+              aria-label="Fechar notificação"
+              className="ui-transition p-0.5 text-ink-muted hover:text-ink-primary"
             >
-              <div className="flex items-start gap-2.5 min-w-0">
-                <Icon className={`w-4 h-4 shrink-0 mt-0.5 ${iconColor}`} aria-hidden="true" />
-                <span className="leading-relaxed break-words">{item.message}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => dismissToast(item.id)}
-                aria-label="Fechar notificação"
-                className="taste-btn p-0.5 rounded text-ink-secondary hover:text-ink-primary shrink-0"
-              >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-              </button>
-            </div>
-          );
-        })}
+              <X className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </div>
+        ))}
       </div>
 
-      {/* Accessible Confirmation Dialog (replaces window.confirm) */}
+      {/* Accessible Confirmation Dialog */}
       {confirmState && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) resolveConfirm(false);
+          className="fixed inset-0 z-[70] flex items-center justify-center modal-scrim p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) closeConfirm(false);
           }}
         >
           <div
-            ref={confirmDialogRef}
             role="alertdialog"
             aria-modal="true"
-            aria-labelledby={confirmTitleId}
-            aria-describedby={confirmDescId}
-            tabIndex={-1}
-            className="w-full max-w-md rounded-xl border border-border-default bg-bg-surface p-6 space-y-4 shadow-card-elevated"
+            aria-labelledby="confirm-dialog-title"
+            aria-describedby="confirm-dialog-desc"
+            className="w-full max-w-md rounded-sharp border border-border-strong bg-bg-surface p-6 space-y-4"
           >
-            <div className="flex items-start gap-3">
-              <div
-                className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
-                  confirmState.danger
-                    ? 'bg-accent/15 border-accent/35 text-accent-text'
-                    : 'bg-status-warn/15 border-status-warn/35 text-status-warn'
-                }`}
-              >
-                <AlertTriangle className="w-4 h-4" aria-hidden="true" />
-              </div>
-              <div className="min-w-0 space-y-1">
-                <h2
-                  id={confirmTitleId}
-                  className="font-display text-base font-bold text-ink-primary"
-                >
-                  {confirmState.title}
-                </h2>
-                <p
-                  id={confirmDescId}
-                  className="text-xs text-ink-secondary leading-relaxed whitespace-pre-line"
-                >
-                  {confirmState.message}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-border-subtle">
+            <h2
+              id="confirm-dialog-title"
+              className="font-display text-lg uppercase tracking-wide text-ink-primary"
+            >
+              {stripEmoji(confirmState.options.title)}
+            </h2>
+            <p
+              id="confirm-dialog-desc"
+              className="text-sm text-ink-muted leading-relaxed"
+            >
+              {stripEmoji(confirmState.options.message)}
+            </p>
+            <div className="divider-dotted pt-4 flex items-center justify-end gap-2.5">
               <button
+                ref={cancelBtnRef}
                 type="button"
-                onClick={() => resolveConfirm(false)}
-                className="taste-btn rounded-lg border border-border-default bg-bg-elevated px-4 py-2 text-xs font-semibold text-ink-secondary hover:text-ink-primary hover:bg-bg-hover"
+                onClick={() => closeConfirm(false)}
+                className="btn-outline px-4 py-2 text-xs uppercase"
               >
-                {confirmState.cancelLabel || 'Cancelar'}
+                {confirmState.options.cancelLabel || 'Cancelar'}
               </button>
               <button
+                ref={confirmBtnRef}
                 type="button"
-                onClick={() => resolveConfirm(true)}
-                className={`taste-btn rounded-lg px-5 py-2 text-xs font-bold text-white shadow-brand-glow-sm ${
-                  confirmState.danger
-                    ? 'bg-accent hover:bg-accent-hover'
-                    : 'bg-accent hover:bg-accent-hover'
-                }`}
+                onClick={() => closeConfirm(true)}
+                className="btn-primary px-4 py-2 text-xs uppercase"
               >
-                {confirmState.confirmLabel || 'Confirmar'}
+                {confirmState.options.confirmLabel || 'Confirmar'}
               </button>
             </div>
           </div>
@@ -203,7 +190,7 @@ export const FeedbackProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 export function useFeedback(): FeedbackContextValue {
   const ctx = useContext(FeedbackContext);
   if (!ctx) {
-    throw new Error('useFeedback must be used within a FeedbackProvider');
+    throw new Error('useFeedback deve ser usado dentro de FeedbackProvider');
   }
   return ctx;
 }

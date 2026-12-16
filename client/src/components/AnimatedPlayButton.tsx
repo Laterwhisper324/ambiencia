@@ -1,41 +1,46 @@
 import React from 'react';
+import { Pause, Play } from 'lucide-react';
 
 interface AnimatedPlayButtonProps {
   isPlaying: boolean;
-  onToggle: () => void;
-  title?: string;
   disabled?: boolean;
+  onClick: () => void;
+  size?: 'sm' | 'md' | 'lg';
+  title?: string;
 }
 
-/**
- * Semantic Play/Pause toggle button using native <button aria-pressed>.
- */
 export const AnimatedPlayButton: React.FC<AnimatedPlayButtonProps> = ({
   isPlaying,
-  onToggle,
-  title,
   disabled = false,
+  onClick,
+  size = 'md',
+  title,
 }) => {
-  const accessibleLabel = title || (isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)');
+  const dimensionClass =
+    size === 'sm' ? 'w-9 h-9' : size === 'lg' ? 'w-12 h-12' : 'w-10 h-10';
+  const iconClass =
+    size === 'sm' ? 'w-4 h-4' : size === 'lg' ? 'w-5 h-5' : 'w-4 h-4';
+
+  const accessibleLabel =
+    title || (isPlaying ? 'Pausar reprodução' : 'Iniciar reprodução');
 
   return (
     <button
       type="button"
-      className="play-toggle-btn"
       data-play-toggle="true"
       data-playing={isPlaying ? 'true' : 'false'}
-      aria-pressed={isPlaying}
-      aria-label={accessibleLabel}
-      title={accessibleLabel}
+      onClick={onClick}
       disabled={disabled}
-      onClick={(e) => {
-        e.stopPropagation();
-        onToggle();
-      }}
+      title={accessibleLabel}
+      aria-label={accessibleLabel}
+      aria-pressed={isPlaying}
+      className={`play-toggle-btn ${dimensionClass}`}
     >
-      <span className="play-toggle-knob" aria-hidden="true">
-        <span className="play-toggle-glyph" />
-      </span>
+      {isPlaying ? (
+        <Pause className={iconClass} strokeWidth={1.75} aria-hidden="true" />
+      ) : (
+        <Play className={`${iconClass} ml-0.5`} strokeWidth={1.75} aria-hidden="true" />
+      )}
     </button>
   );
 };

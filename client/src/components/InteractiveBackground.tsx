@@ -1,87 +1,70 @@
 import React, { useEffect, useRef } from 'react';
 
+/**
+ * Fundo monocromatico sutil com grade de pontos em --border.
+ * Respeita prefers-reduced-motion e ativa resposta discreta apenas em pointer: fine.
+ */
 export const InteractiveBackground: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el || typeof window === 'undefined' || !window.matchMedia) return;
+    if (!el || typeof window === 'undefined') return;
 
-    const pointerFineMq = window.matchMedia('(pointer: fine)');
-    const reducedMotionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const hasFinePointer = window.matchMedia('(pointer: fine)').matches;
+    if (prefersReducedMotion || !hasFinePointer) {
+      return;
+    }
 
-    let rafId: number | null = null;
-    let latestX = -1000;
-    let latestY = -1000;
-    let active = false;
+    let rafId = 0;
+    let pendingX = -400;
+    let pendingY = -400;
+    let pendingActive = 0;
 
-    const flushCoords = () => {
-      rafId = null;
-      el.style.setProperty('--pointer-x', `${latestX}px`);
-      el.style.setProperty('--pointer-y', `${latestY}px`);
+    const flush = () => {
+      rafId = 0;
+      el.style.setProperty('--mouse-x', `${pendingX}px`);
+      el.style.setProperty('--mouse-y', `${pendingY}px`);
+      el.style.setProperty('--mouse-active', String(pendingActive));
     };
 
-    const handlePointerMove = (e: PointerEvent) => {
-      latestX = e.clientX;
-      latestY = e.clientY;
-      if (rafId === null) {
-        rafId = window.requestAnimationFrame(flushCoords);
+    const scheduleFlush = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(flush);
       }
     };
 
-    const handlePointerLeave = () => {
-      latestX = -1000;
-      latestY = -1000;
-      if (rafId === null) {
-        rafId = window.requestAnimationFrame(flushCoords);
-      }
+    const handleMouseMove = (e: MouseEvent) => {
+      pendingX = e.clientX;
+      pendingY = e.clientY;
+      pendingActive = 1;
+      scheduleFlush();
     };
 
-    const syncListener = () => {
-      const shouldEnable = pointerFineMq.matches && !reducedMotionMq.matches;
-      if (shouldEnable && !active) {
-        active = true;
-        window.addEventListener('pointermove', handlePointerMove, { passive: true });
-        window.addEventListener('pointerleave', handlePointerLeave, { passive: true });
-      } else if (!shouldEnable && active) {
-        active = false;
-        window.removeEventListener('pointermove', handlePointerMove);
-        window.removeEventListener('pointerleave', handlePointerLeave);
-        if (rafId !== null) {
-          window.cancelAnimationFrame(rafId);
-          rafId = null;
-        }
-        el.style.setProperty('--pointer-x', '-1000px');
-        el.style.setProperty('--pointer-y', '-1000px');
-      }
+    const handleMouseLeave = () => {
+      pendingActive = 0;
+      scheduleFlush();
     };
 
-    syncListener();
-    pointerFineMq.addEventListener('change', syncListener);
-    reducedMotionMq.addEventListener('change', syncListener);
+    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    document.addEventListener('mouseleave', handleMouseLeave);
 
     return () => {
-      pointerFineMq.removeEventListener('change', syncListener);
-      reducedMotionMq.removeEventListener('change', syncListener);
-      if (active) {
-        window.removeEventListener('pointermove', handlePointerMove);
-        window.removeEventListener('pointerleave', handlePointerLeave);
-      }
-      if (rafId !== null) {
-        window.cancelAnimationFrame(rafId);
-      }
+      if (rafId) window.cancelAnimationFrame(rafId);
+      window.removeEventListener('mousemove', handleMouseMove);
+      document.removeEventListener('mouseleave', handleMouseLeave);
     };
   }, []);
 
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 pointer-events-none z-0 overflow-hidden"
       aria-hidden="true"
+      className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-bg-base"
     >
-      <div className="absolute inset-0 escannord-dots-base" />
-      <div className="absolute inset-0 escannord-dots-glow" />
-      <div className="absolute inset-0 escannord-ambient-glow" />
+      <div className="absolute inset-0 mono-grid-dots opacity-40" />
+      <div className="absolute inset-0 mono-grid-pointer" />
     </div>
   );
 };

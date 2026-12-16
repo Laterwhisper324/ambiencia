@@ -1,8 +1,20 @@
 import React from 'react';
-import { AlertTriangle, CloudRain, Radio, Users, Volume2, VolumeX } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  CloudRain,
+  Headphones,
+  Radio,
+  Users,
+  Volume2,
+  VolumeX,
+  Wifi,
+} from 'lucide-react';
 import type { ActiveSceneSummary, RoomPlaybackState } from '../types';
+import { SceneIcon, stripEmoji } from '../utils/icons';
+import { EqualizerBars } from './EqualizerBars';
 
-interface Props {
+interface ListenerViewProps {
   roomCode: string;
   roomState: RoomPlaybackState | null;
   roomNotFoundError: string | null;
@@ -19,10 +31,10 @@ interface Props {
   onSwitchRoom: (code: string) => void;
   onUnlockAudio: () => void;
   onToggleMute: () => void;
-  onVolumeChange: (val: number) => void;
+  onVolumeChange: (vol: number) => void;
 }
 
-export const ListenerView: React.FC<Props> = ({
+export const ListenerView: React.FC<ListenerViewProps> = ({
   roomCode,
   roomState,
   roomNotFoundError,
@@ -41,210 +53,270 @@ export const ListenerView: React.FC<Props> = ({
   onToggleMute,
   onVolumeChange,
 }) => {
-  const sceneAccentColor = activeScene?.color || '#cc001e';
+  const effectiveVolumePct = localMuted ? 0 : Math.round(localVolume * 100);
+  const safeRoomName = stripEmoji(roomState?.name) || 'Sala sincronizada';
+  const safeSceneName = stripEmoji(activeScene?.name) || 'Aguardando cena';
+  const safeTrackTitle =
+    stripEmoji(roomState?.currentTrack?.title) || 'Nenhuma faixa em reprodução no momento';
+  const safeAmbientTitle = stripEmoji(roomState?.ambientTrack?.title);
+
+  if (roomNotFoundError) {
+    return (
+      <div className="max-w-xl mx-auto py-16">
+        <div className="rounded-sharp border border-dashed border-border-strong bg-bg-surface p-8 space-y-6">
+          <div className="w-12 h-12 rounded-sharp border border-border-default bg-bg-base flex items-center justify-center text-ink-primary">
+            <AlertTriangle className="w-5 h-5" strokeWidth={1.5} aria-hidden="true" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-display text-3xl uppercase tracking-wide text-ink-primary">
+              Sala {roomCode} não encontrada
+            </h1>
+            <p className="text-sm text-ink-muted leading-relaxed">
+              {stripEmoji(roomNotFoundError)}
+            </p>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const cleaned = joinCodeInput.trim().toUpperCase();
+              if (cleaned) onSwitchRoom(cleaned);
+            }}
+            className="divider-dotted pt-5 flex items-center gap-2"
+          >
+            <label htmlFor="listener-retry-code" className="sr-only">
+              Código de outra sala
+            </label>
+            <input
+              id="listener-retry-code"
+              type="text"
+              value={joinCodeInput}
+              onChange={(e) => onJoinCodeInputChange(e.target.value.toUpperCase())}
+              placeholder="Ex.: AB12CD"
+              maxLength={12}
+              className="flex-1 rounded-sharp border border-border-default bg-bg-base px-3.5 py-2.5 text-sm text-ink-primary placeholder-ink-dim uppercase focus:border-border-strong"
+            />
+            <button
+              type="submit"
+              className="btn-primary px-5 py-2.5 text-xs uppercase"
+            >
+              <span>Acessar sala</span>
+              <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="max-w-2xl mx-auto py-8 space-y-6">
-      {/* Top Room Switcher & Live Presence Strip */}
-      <div className="rounded-xl border border-border-default bg-bg-surface p-5 flex items-center justify-between gap-4 shadow-card-elevated">
-        <div className="min-w-0 space-y-1">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium border ${
-                hostOnline
-                  ? 'border-status-ok/35 bg-status-ok/10 text-emerald-300'
-                  : 'border-border-default bg-bg-elevated text-ink-secondary'
-              }`}
-            >
-              <Radio className="w-3 h-3" aria-hidden="true" />
-              {hostOnline ? 'Anfitrião online' : 'Anfitrião ausente'}
-            </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-mono tabular-nums border border-border-default bg-bg-base text-ink-secondary">
-              <Users className="w-3 h-3 text-accent-text" aria-hidden="true" />
-              {listenerCount} {listenerCount === 1 ? 'ouvinte' : 'ouvintes'}
-            </span>
+    <div className="max-w-3xl mx-auto py-8 space-y-8">
+      {/* Cabecalho editorial minimalista da sala */}
+      <section className="space-y-6">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="space-y-1.5">
+            <h1 className="font-display text-4xl xl:text-5xl uppercase tracking-wide text-ink-primary leading-none">
+              {safeSceneName}
+            </h1>
+            <div className="flex items-center gap-2 text-xs text-ink-muted">
+              <Radio className="w-3.5 h-3.5 text-ink-primary" strokeWidth={1.5} aria-hidden="true" />
+              <span>Sala {roomCode}</span>
+              <span aria-hidden="true">/</span>
+              <span>{safeRoomName}</span>
+            </div>
           </div>
-          <h1 className="font-display text-2xl font-bold text-ink-primary tracking-tight truncate">
-            {roomState?.name || `Sala ${roomCode}`}
-          </h1>
+
+          <div className="flex items-center gap-2.5">
+            <div className="inline-flex items-center gap-2 rounded-sharp border border-border-default bg-bg-surface px-3 py-1.5 text-xs text-ink-primary">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  hostOnline ? 'bg-ink-primary' : 'border border-ink-dim bg-transparent'
+                }`}
+                aria-hidden="true"
+              />
+              <span>{hostOnline ? 'Mestre online' : 'Mestre offline'}</span>
+            </div>
+
+            <div className="inline-flex items-center gap-1.5 rounded-sharp border border-border-default bg-bg-surface px-3 py-1.5 text-xs text-ink-primary tabular-nums">
+              <Users className="w-3.5 h-3.5 text-ink-muted" strokeWidth={1.5} aria-hidden="true" />
+              <span className="font-semibold">{listenerCount}</span>
+              <span className="text-ink-muted">
+                {listenerCount === 1 ? 'ouvinte' : 'ouvintes'}
+              </span>
+            </div>
+          </div>
         </div>
 
+        {/* Cartao principal de audicao sincronizada */}
+        <div className="rounded-sharp border border-border-default bg-bg-surface">
+          {/* Bloco da cena + faixa */}
+          <div className="p-6 xl:p-8 flex items-start gap-6">
+            <div
+              className={`w-16 h-16 rounded-sharp border flex items-center justify-center shrink-0 ${
+                roomState?.isPlaying
+                  ? 'bg-accent text-accent-ink border-accent'
+                  : 'bg-bg-base text-ink-primary border-border-default'
+              }`}
+            >
+              <SceneIcon value={activeScene?.emoji} className="w-7 h-7" strokeWidth={1.5} />
+            </div>
+
+            <div className="min-w-0 flex-1 space-y-3">
+              <h2 className="text-xl font-semibold text-ink-primary leading-snug break-words">
+                {safeTrackTitle}
+              </h2>
+
+              <div className="flex flex-wrap items-center gap-3 text-xs text-ink-muted">
+                <span className="inline-flex items-center gap-2 text-ink-primary font-medium">
+                  <EqualizerBars active={Boolean(roomState?.isPlaying && listenerUnlocked)} />
+                  <span>
+                    {roomState?.isPlaying ? 'Tocando agora' : 'Reprodução pausada'}
+                  </span>
+                </span>
+                {roomState?.currentTrack && (
+                  <>
+                    <span aria-hidden="true">/</span>
+                    <span>
+                      {roomState.currentTrack.sourceType === 'youtube'
+                        ? 'Fonte: YouTube'
+                        : 'Fonte: Áudio direto'}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-ink-muted">
+                <span className="inline-flex items-center gap-1.5">
+                  <CloudRain className="w-3.5 h-3.5 text-ink-primary" strokeWidth={1.5} aria-hidden="true" />
+                  {roomState?.ambientTrack ? (
+                    <span>
+                      Ambiente:{' '}
+                      <strong className="font-medium text-ink-primary">
+                        {safeAmbientTitle}
+                      </strong>
+                      {roomState.ambientIsPlaying ? ' (em loop)' : ' (pausado)'}
+                    </span>
+                  ) : (
+                    <span>Sem camada ambiente ativa</span>
+                  )}
+                </span>
+
+                {oneWayLatencySec > 0 && (
+                  <span className="inline-flex items-center gap-1.5 tabular-nums text-ink-dim">
+                    <Wifi className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                    <span>Sincronia ~{Math.round(oneWayLatencySec * 1000)} ms</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Acao de desbloqueio de audio OU controle unico de volume */}
+          <div className="divider-dotted px-6 xl:px-8 py-6">
+            {!listenerUnlocked ? (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="text-sm font-medium text-ink-primary">
+                    {autoplayBlocked
+                      ? 'O navegador pausou a reprodução automática.'
+                      : 'Pronto para ouvir a mesa sincronizada.'}
+                  </p>
+                  <p className="text-xs text-ink-muted">
+                    {autoplayBlocked
+                      ? 'Clique no botão ao lado para autorizar o áudio neste dispositivo.'
+                      : 'Ao entrar, o áudio acompanha o mestre automaticamente no ponto exato da trilha.'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onUnlockAudio}
+                  className="btn-primary px-6 py-3 text-xs uppercase shrink-0"
+                >
+                  <Headphones className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                  <span>
+                    {autoplayBlocked ? 'Clique para ativar o som' : 'Entrar e ouvir'}
+                  </span>
+                  <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs text-ink-muted">
+                    <Headphones className="w-3.5 h-3.5 text-ink-primary" strokeWidth={1.5} aria-hidden="true" />
+                    <label htmlFor="listener-local-volume">Volume neste dispositivo</label>
+                  </div>
+                  <span className="text-xs font-medium tabular-nums text-ink-primary">
+                    {effectiveVolumePct}%
+                  </span>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={onToggleMute}
+                    aria-label={localMuted ? 'Reativar som local' : 'Silenciar som local'}
+                    aria-pressed={localMuted}
+                    className="btn-outline w-9 h-9 p-0 shrink-0"
+                  >
+                    {localMuted || localVolume === 0 ? (
+                      <VolumeX className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                    ) : (
+                      <Volume2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                    )}
+                  </button>
+                  <input
+                    id="listener-local-volume"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    value={localMuted ? 0 : localVolume}
+                    onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
+                    className="flex-1 cursor-pointer"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Trocar de sala por codigo */}
+      <section className="divider-dotted pt-6">
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (joinCodeInput.trim()) {
-              onSwitchRoom(joinCodeInput.trim().toUpperCase());
-            }
+            const cleaned = joinCodeInput.trim().toUpperCase();
+            if (cleaned) onSwitchRoom(cleaned);
           }}
-          className="flex items-center gap-2 shrink-0"
+          className="flex flex-wrap items-center justify-between gap-4"
         >
-          <input
-            type="text"
-            aria-label="Código da sala"
-            value={joinCodeInput}
-            onChange={(e) => onJoinCodeInputChange(e.target.value.toUpperCase())}
-            placeholder="Código"
-            maxLength={10}
-            className="w-28 rounded-lg border border-border-default bg-bg-base px-3 py-2 text-xs font-mono uppercase text-ink-primary placeholder-ink-muted focus:border-accent"
-          />
-          <button
-            type="submit"
-            className="taste-btn rounded-lg bg-bg-hover hover:bg-accent hover:text-white px-3.5 py-2 text-xs font-semibold text-ink-primary"
+          <label
+            htmlFor="listener-room-code-input"
+            className="text-xs text-ink-muted"
           >
-            Trocar sala
-          </button>
+            Entrar em outra sala por código
+          </label>
+          <div className="flex items-center gap-2">
+            <input
+              id="listener-room-code-input"
+              type="text"
+              value={joinCodeInput}
+              onChange={(e) => onJoinCodeInputChange(e.target.value.toUpperCase())}
+              placeholder="AB12CD"
+              maxLength={12}
+              className="w-32 rounded-sharp border border-border-default bg-bg-surface px-3 py-2 text-xs text-ink-primary placeholder-ink-dim uppercase focus:border-border-strong"
+            />
+            <button
+              type="submit"
+              className="btn-outline px-4 py-2 text-xs uppercase"
+            >
+              <span>Entrar</span>
+              <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+            </button>
+          </div>
         </form>
-      </div>
-
-      {/* Atmospheric Main Stage */}
-      <section
-        aria-label="Reprodução sincronizada da sala"
-        className="relative rounded-2xl border border-border-default bg-bg-surface p-8 shadow-card-elevated overflow-hidden space-y-7"
-      >
-        <div
-          className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[480px] h-56 rounded-full blur-3xl opacity-20"
-          style={{
-            background: `radial-gradient(circle, ${sceneAccentColor} 0%, transparent 72%)`,
-          }}
-          aria-hidden="true"
-        />
-
-        {roomNotFoundError ? (
-          <div className="relative z-10 text-center space-y-5 py-4">
-            <div className="w-12 h-12 rounded-xl bg-accent/15 border border-accent/35 text-accent-text flex items-center justify-center mx-auto">
-              <AlertTriangle className="w-6 h-6" aria-hidden="true" />
-            </div>
-            <div className="space-y-2 max-w-md mx-auto">
-              <h2 className="font-display text-2xl font-bold tracking-tight text-ink-primary">
-                Sala não encontrada
-              </h2>
-              <p className="text-sm text-ink-secondary leading-relaxed">{roomNotFoundError}</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onSwitchRoom('AB12CD')}
-              className="taste-btn inline-flex items-center gap-2 rounded-lg bg-accent hover:bg-accent-hover text-white font-bold px-6 py-2.5 text-xs shadow-brand-glow-sm"
-            >
-              Voltar para a sala principal (AB12CD)
-            </button>
-          </div>
-        ) : !listenerUnlocked ? (
-          <div className="relative z-10 text-center space-y-6 py-4">
-            {activeScene && (
-              <div className="inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-xs font-semibold border border-border-strong bg-bg-base/80 text-ink-primary">
-                <span aria-hidden="true">{activeScene.emoji}</span>
-                <span>Cena em andamento: {activeScene.name}</span>
-              </div>
-            )}
-
-            <div className="space-y-2.5 max-w-md mx-auto">
-              <h2 className="font-display text-3xl font-bold tracking-tight text-ink-primary">
-                {autoplayBlocked
-                  ? 'Clique para ativar o som'
-                  : 'Pronto para entrar na sessão?'}
-              </h2>
-              <p className="text-sm text-ink-secondary leading-relaxed">
-                {autoplayBlocked
-                  ? 'O navegador pausou o áudio automático desta aba. Clique abaixo para retomar a trilha sincronizada com o mestre.'
-                  : 'Libere o áudio do navegador para escutar as trilhas, cenas e camadas de ambiente em sincronia ao vivo com a mesa.'}
-              </p>
-              {roomState?.currentTrack && (
-                <p className="text-xs text-ink-muted pt-1">
-                  Na mesa agora:{' '}
-                  <strong className="text-ink-primary">{roomState.currentTrack.title}</strong>
-                </p>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={onUnlockAudio}
-              className="taste-btn inline-flex items-center gap-2.5 rounded-xl bg-accent hover:bg-accent-hover text-white font-bold px-8 py-3.5 text-sm shadow-brand-glow"
-            >
-              <Volume2 className="w-4 h-4" aria-hidden="true" />
-              <span>{autoplayBlocked ? 'Clique para ativar o som' : 'Entrar e ouvir'}</span>
-            </button>
-          </div>
-        ) : (
-          <div className="relative z-10 space-y-6">
-            <div className="flex items-center justify-between gap-4">
-              {activeScene ? (
-                <div className="inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-xs font-semibold border border-accent/40 bg-accent/15 text-ink-primary">
-                  <span aria-hidden="true">{activeScene.emoji}</span>
-                  <span>Cena ativa: {activeScene.name}</span>
-                </div>
-              ) : (
-                <span className="text-xs text-ink-secondary">Sem cena selecionada</span>
-              )}
-
-              <span className="text-xs font-mono text-ink-secondary">
-                {roomState?.isPlaying ? 'Tocando agora' : 'Em pausa'}
-              </span>
-            </div>
-
-            <div className="space-y-2.5">
-              <h2 className="font-display text-3xl font-bold tracking-tight text-ink-primary leading-tight break-words">
-                {roomState?.currentTrack?.title ||
-                  'Aguardando o anfitrião disparar uma cena...'}
-              </h2>
-
-              {roomState?.ambientIsPlaying && roomState?.ambientTrack && (
-                <div className="inline-flex items-center gap-2 text-xs text-accent-text font-medium">
-                  <CloudRain className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>Camada ambiente: {roomState.ambientTrack.title}</span>
-                </div>
-              )}
-            </div>
-
-            {/* Single Unified Listener Volume Control */}
-            <div className="rounded-xl border border-border-subtle bg-bg-base p-5 space-y-3">
-              <div className="flex items-center justify-between text-xs font-semibold">
-                <label htmlFor="listener-volume-slider" className="text-ink-primary">
-                  Seu volume de ouvinte
-                </label>
-                <span className="font-mono tabular-nums text-ink-secondary">
-                  {localMuted ? 'Mudo' : `${Math.round(localVolume * 100)}%`}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={onToggleMute}
-                  aria-pressed={localMuted}
-                  aria-label={localMuted ? 'Ativar som' : 'Silenciar som'}
-                  className={`taste-btn p-2.5 rounded-lg border ${
-                    localMuted
-                      ? 'border-accent bg-accent text-white'
-                      : 'border-border-default bg-bg-surface text-ink-primary hover:bg-bg-hover'
-                  }`}
-                  title={localMuted ? 'Desmutar' : 'Silenciar'}
-                >
-                  {localMuted ? (
-                    <VolumeX className="w-4 h-4" aria-hidden="true" />
-                  ) : (
-                    <Volume2 className="w-4 h-4" aria-hidden="true" />
-                  )}
-                </button>
-                <input
-                  id="listener-volume-slider"
-                  type="range"
-                  min={0}
-                  max={1}
-                  step={0.02}
-                  value={localMuted ? 0 : localVolume}
-                  onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
-                  className="flex-1 cursor-pointer"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between text-xs font-mono tabular-nums text-ink-muted pt-1 border-t border-border-subtle">
-              <span>Latência estimada: {Math.round(oneWayLatencySec * 1000)} ms</span>
-              <span>Sincronização automática ativa</span>
-            </div>
-          </div>
-        )}
       </section>
     </div>
   );
