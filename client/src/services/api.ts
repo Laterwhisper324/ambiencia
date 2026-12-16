@@ -1,5 +1,15 @@
 import type { MasterProfile, Playlist, RoomPlaybackState, SceneButton, Track } from '../types';
 
+export interface ServerHealthInfo {
+  status: string;
+  app: string;
+  storageProvider: 'local' | 's3';
+  ephemeralStorage?: boolean;
+  maxUploadMb: number;
+  cloudSync?: CloudSyncStatus;
+  serverTime: number;
+}
+
 export interface CloudSyncStatus {
   enabled: boolean;
   provider: 'upstash-redis' | 'none';
@@ -442,6 +452,11 @@ export const api = {
   },
 
   // Cloud Persistence & JSON Backup
+  async getHealth(): Promise<ServerHealthInfo> {
+    const res = await fetch(apiUrl('/api/health'));
+    return handleResponse(res);
+  },
+
   async getBackupStatus(): Promise<{ status: CloudSyncStatus }> {
     const res = await fetch(apiUrl('/api/backup/status'));
     return handleResponse(res);

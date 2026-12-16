@@ -1,13 +1,7 @@
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useId } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import {
   Play,
-  Pause,
-  SkipBack,
-  SkipForward,
-  Shuffle,
-  Repeat,
-  Repeat1,
   Volume2,
   VolumeX,
   Plus,
@@ -16,7 +10,6 @@ import {
   ListMusic,
   Radio,
   Users,
-  Copy,
   Check,
   Lock,
   Unlock,
@@ -29,16 +22,16 @@ import {
   WifiOff,
   RefreshCw,
   Share2,
-  Menu,
   X,
   ChevronDown,
   UserCog,
+  AlertTriangle,
 } from 'lucide-react';
 import type {
+  ActiveSceneSummary,
   ConnectionStatus,
   MasterProfile,
   Playlist,
-  RepeatMode,
   RoomPlaybackState,
   SceneButton,
   Track,
@@ -53,6 +46,7 @@ import {
   setStoredHostPassword,
   setStoredHostToken,
   setStoredProfileId,
+  type ServerHealthInfo,
 } from './services/api';
 import {
   YouTubeEmbedPlayer,
@@ -64,15 +58,8 @@ import { PlaylistEditorView } from './components/PlaylistEditorView';
 import { ProfileManagerModal } from './components/ProfileManagerModal';
 import { WalrusLogo } from './components/WalrusLogo';
 import { InteractiveBackground } from './components/InteractiveBackground';
-import { AnimatedPlayButton } from './components/AnimatedPlayButton';
-
-function formatTime(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return '0:00';
-  const total = Math.floor(sec);
-  const mins = Math.floor(total / 60);
-  const rem = total % 60;
-  return `${mins}:${rem < 10 ? '0' : ''}${rem}`;
-}
+import { PlayerBar } from './components/PlayerBar';
+import { useDialogAccessibility } from './hooks/useDialogAccessibility';
 
 function parseInitialRoute(): { isListenerRoute: boolean; roomCode: string } {
   const path = window.location.pathname;
@@ -90,6 +77,7 @@ function parseInitialRoute(): { isListenerRoute: boolean; roomCode: string } {
 
 export const App: React.FC = () => {
   const initialRoute = parseInitialRoute();
+  const authTitleId = useId();
 
   // Navigation & role state
   const [viewMode, setViewMode] = useState<'scenes' | 'library' | 'playlist' | 'listener'>(
@@ -97,10 +85,16 @@ export const App: React.FC = () => {
   );
   const [isHost, setIsHost] = useState<boolean>(!initialRoute.isListenerRoute);
   const [roomCode, setRoomCode] = useState<string>(initialRoute.roomCode);
-  const [listenerUnlocked, setListenerUnlocked] = useState<boolean>(!initialRoute.isListenerRoute);
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(false);
+  // Listener always starts locked until an explicit user gesture unlocks audio autoplay
+  const [listenerUnlocked, setListenerUnlocked] = useState<boolean>(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState<boolean>(false);
 
-  // Catalog & Master Profiles state
+  // Server cold-start & health info (T2-9)
+  const [wakingServer, setWakingServer] = useState<boolean>(false);
+  const [healthInfo, setHealthInfo] = useState<ServerHealthInfo | null>(null);
+  const serverRespondedRef = useRef<boolean>(false);
+
+  // Catalog & Master Profiles state (only fetched when isHost === true)
   const [profiles, setProfiles] = useState<MasterProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string>(
     () => getStoredProfileId() || 'profile-default'
@@ -111,21 +105,21 @@ export const App: React.FC = () => {
   const [scenes, setScenes] = useState<SceneButton[]>([]);
   const [maxUploadMb, setMaxUploadMb] = useState<number>(50);
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
-  const [loadingCatalog, setLoadingCatalog] = useState<boolean>(true);
+  const [loadingCatalog, setLoadingCatalog] = useState<boolean>(!initialRoute.isListenerRoute);
 
   // Room & Socket synchronization state
   const [roomState, setRoomState] = useState<RoomPlaybackState | null>(null);
   const [connStatus, setConnStatus] = useState<ConnectionStatus>('disconnected');
-  const [listenerCount, setListenerCount] = useState<number>(1);
+  const [listenerCount, setListenerCount] = useState<number>(0);
+  const [hostOnline, setHostOnline] = useState<boolean>(!initialRoute.isListenerRoute);
   const [oneWayLatencySec, setOneWayLatencySec] = useState<number>(0);
-  const [lastDriftFixedMs, setLastDriftFixedMs] = useState<number | null>(null);
 
-  // Local Playback UI state
-  const [displayPositionSec, setDisplayPositionSec] = useState<number>(0);
-  const [displayDurationSec, setDisplayDurationSec] = useState<number>(0);
+  // Local Playback UI state (progress position lives inside isolated PlayerBar!)
   const [localVolume, setLocalVolume] = useState<number>(1);
   const [localMuted, setLocalMuted] = useState<boolean>(false);
   const [isCrossfading, setIsCrossfading] = useState<boolean>(false);
+  const [ytDurationSec, setYtDurationSec] = useState<number>(0);
+  const [ytErrorNotice, setYtErrorNotice] = useState<string | null>(null);
 
   // Modals & UI helpers
   const [sceneModalOpen, setSceneModalOpen] = useState<boolean>(false);
@@ -143,6 +137,14 @@ export const App: React.FC = () => {
   const [creatingQuickProfile, setCreatingQuickProfile] = useState<boolean>(false);
   const [joinCodeInput, setJoinCodeInput] = useState<string>(initialRoute.roomCode);
 
+  const closeAuthModal = useCallback(() => {
+    setAuthModalOpen(false);
+    setAuthStep('password');
+    setAuthError(null);
+  }, []);
+
+  const authDialogRef = useDialogAccessibility(authModalOpen, closeAuthModal);
+
   // Audio Engine Refs: Dual Deck (A & B) for MP3 Crossfade + Ambient Loop Deck + YouTube IFrame Bridge
   const deckARef = useRef<HTMLAudioElement | null>(null);
   const deckBRef = useRef<HTMLAudioElement | null>(null);
@@ -153,23 +155,59 @@ export const App: React.FC = () => {
 
   const ambientAudioRef = useRef<HTMLAudioElement | null>(null);
   const activeAmbientIdRef = useRef<string | null>(null);
+  const ambientFadeTimerRef = useRef<number | null>(null);
 
   const ytPlayerRef = useRef<YouTubePlayerHandle | null>(null);
+  const ytConsecutiveErrorsRef = useRef<number>(0);
+  const currentPositionGetterRef = useRef<() => number>(() => 0);
 
   // Socket & Clock sync refs
   const socketRef = useRef<Socket | null>(null);
   const oneWayLatencySecRef = useRef<number>(0);
   const isHostRef = useRef<boolean>(isHost);
+  const listenerUnlockedRef = useRef<boolean>(listenerUnlocked);
   const roomStateRef = useRef<RoomPlaybackState | null>(roomState);
   const lastDriftCorrectionRef = useRef<number>(0);
+
+  // Live target volume refs (T2-8: crossfade always tracks latest volume in real time)
+  const effectiveMusicVolRef = useRef<number>(0.85);
+  const effectiveAmbientVolRef = useRef<number>(0.35);
 
   useEffect(() => {
     isHostRef.current = isHost;
   }, [isHost]);
 
   useEffect(() => {
+    listenerUnlockedRef.current = listenerUnlocked;
+  }, [listenerUnlocked]);
+
+  useEffect(() => {
     roomStateRef.current = roomState;
   }, [roomState]);
+
+  const computeEffectiveMusicVolume = useCallback(
+    (state: RoomPlaybackState | null): number => {
+      if (localMuted) return 0;
+      const roomVol = state?.volume ?? 0.85;
+      return Math.max(0, Math.min(1, roomVol * localVolume));
+    },
+    [localMuted, localVolume]
+  );
+
+  const computeEffectiveAmbientVolume = useCallback(
+    (state: RoomPlaybackState | null): number => {
+      if (localMuted) return 0;
+      const ambVol = state?.ambientVolume ?? 0.35;
+      return Math.max(0, Math.min(1, ambVol * localVolume));
+    },
+    [localMuted, localVolume]
+  );
+
+  // Keep target volume refs synchronized on any volume/mute/roomState change
+  useEffect(() => {
+    effectiveMusicVolRef.current = computeEffectiveMusicVolume(roomState);
+    effectiveAmbientVolRef.current = computeEffectiveAmbientVolume(roomState);
+  }, [roomState, computeEffectiveMusicVolume, computeEffectiveAmbientVolume]);
 
   const lastPacketRef = useRef<{
     basePositionSec: number;
@@ -181,9 +219,41 @@ export const App: React.FC = () => {
     isPlaying: false,
   });
 
-  // Fetch catalog (profiles, tracks, playlists, scenes) scoped to the active Master Profile when in Host mode
+  // Cold-start detection & server health check (T2-9)
+  useEffect(() => {
+    let cancelled = false;
+    const wakeTimer = window.setTimeout(() => {
+      if (!cancelled && !serverRespondedRef.current) {
+        setWakingServer(true);
+      }
+    }, 3000);
+
+    api
+      .getHealth()
+      .then((info) => {
+        if (cancelled) return;
+        serverRespondedRef.current = true;
+        setWakingServer(false);
+        setHealthInfo(info);
+        if (info.maxUploadMb) setMaxUploadMb(info.maxUploadMb);
+      })
+      .catch(() => {
+        // Non-fatal; room fetch will clear wakingServer once server answers
+      });
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(wakeTimer);
+    };
+  }, []);
+
+  // T2-5: Only download full catalog when authenticated as Host (listeners use activeSceneSummary)
   const refreshCatalog = useCallback(
     async (profileOverride?: string) => {
+      if (!isHost) {
+        setLoadingCatalog(false);
+        return;
+      }
       try {
         const profilesRes = await api.getProfiles();
         const fetchedProfiles = profilesRes.profiles || [];
@@ -199,11 +269,10 @@ export const App: React.FC = () => {
           setStoredProfileId(effectiveProfileId);
         }
 
-        const filterProfileId = isHost ? effectiveProfileId : undefined;
         const [tracksRes, playlistsRes, scenesRes] = await Promise.all([
           api.getTracks(),
-          api.getPlaylists(filterProfileId),
-          api.getScenes(filterProfileId),
+          api.getPlaylists(effectiveProfileId),
+          api.getScenes(effectiveProfileId),
         ]);
         setTracks(tracksRes.tracks);
         setMaxUploadMb(tracksRes.maxUploadMb || 50);
@@ -235,7 +304,6 @@ export const App: React.FC = () => {
   }, [refreshCatalog]);
 
   // Helper to compute target synchronized playback position in seconds
-  // Uses oneWayLatencySecRef so latency updates never recreate callbacks or tear down Socket.IO/HTTP timers
   const getExpectedPositionSec = useCallback((): number => {
     const pkt = lastPacketRef.current;
     if (!pkt.isPlaying) {
@@ -245,65 +313,129 @@ export const App: React.FC = () => {
     return pkt.basePositionSec + oneWayLatencySecRef.current + clientElapsedSec;
   }, []);
 
-  // Calculate effective volume combining room master volume and listener local volume
-  const getEffectiveMusicVolume = useCallback(
-    (state: RoomPlaybackState | null): number => {
-      if (localMuted) return 0;
-      const roomVol = state?.volume ?? 0.85;
-      return Math.max(0, Math.min(1, roomVol * localVolume));
+  // T2-2: Safe HTMLAudioElement play wrapper that catches NotAllowedError and re-prompts user
+  const safePlayAudio = useCallback((el: HTMLAudioElement) => {
+    const playPromise = el.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch((err: unknown) => {
+        const errName =
+          err && typeof err === 'object' && 'name' in err
+            ? String((err as { name?: unknown }).name)
+            : '';
+        if (errName === 'NotAllowedError') {
+          setAutoplayBlocked(true);
+          setListenerUnlocked(false);
+        }
+      });
+    }
+  }, []);
+
+  // T2-8: Smooth ambient fade helper (cancels any prior ambient fade cleanly)
+  const cancelAmbientFade = useCallback(() => {
+    if (ambientFadeTimerRef.current !== null) {
+      window.clearInterval(ambientFadeTimerRef.current);
+      ambientFadeTimerRef.current = null;
+    }
+  }, []);
+
+  const fadeAmbientTo = useCallback(
+    (ambAudio: HTMLAudioElement, getTargetVol: () => number, pauseWhenDone: boolean) => {
+      cancelAmbientFade();
+      const startVol = ambAudio.volume;
+      const steps = 16;
+      const stepMs = 40; // ~640ms smooth ambient transition
+      let step = 0;
+
+      ambientFadeTimerRef.current = window.setInterval(() => {
+        step += 1;
+        const progress = Math.min(1, step / steps);
+        const endVol = pauseWhenDone ? 0 : getTargetVol();
+        ambAudio.volume = Math.max(0, Math.min(1, startVol + (endVol - startVol) * progress));
+
+        if (progress >= 1) {
+          cancelAmbientFade();
+          if (pauseWhenDone) {
+            ambAudio.pause();
+            ambAudio.volume = 0;
+          }
+        }
+      }, stepMs);
     },
-    [localMuted, localVolume]
+    [cancelAmbientFade]
   );
 
-  const getEffectiveAmbientVolume = useCallback(
-    (state: RoomPlaybackState | null): number => {
-      if (localMuted) return 0;
-      const ambVol = state?.ambientVolume ?? 0.35;
-      return Math.max(0, Math.min(1, ambVol * localVolume));
-    },
-    [localMuted, localVolume]
-  );
+  // Cancel any in-flight music crossfade & silence the non-active deck to prevent audio leaks (T2-8)
+  const cancelMusicCrossfade = useCallback((pauseInactiveDeck = false) => {
+    if (fadeTimerRef.current !== null) {
+      window.clearInterval(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+      setIsCrossfading(false);
+    }
+    if (pauseInactiveDeck) {
+      const inactiveDeck =
+        activeDeckRef.current === 'A' ? deckBRef.current : deckARef.current;
+      if (inactiveDeck) {
+        inactiveDeck.pause();
+        inactiveDeck.volume = 0;
+      }
+    }
+  }, []);
 
   // Apply room state to Dual-Deck MP3 Engine, YouTube IFrame Player, and Ambient Loop Deck
   const applyPlaybackStateToEngines = useCallback(
     (state: RoomPlaybackState, forceFadeTransition = false, allowHostSeek = false) => {
-      if (!listenerUnlocked) return;
+      if (!listenerUnlockedRef.current) return;
 
       const deckA = deckARef.current;
       const deckB = deckBRef.current;
       if (!deckA || !deckB) return;
 
-      const targetVol = getEffectiveMusicVolume(state);
+      effectiveMusicVolRef.current = computeEffectiveMusicVolume(state);
+      effectiveAmbientVolRef.current = computeEffectiveAmbientVolume(state);
+
+      const targetVol = effectiveMusicVolRef.current;
       const expectedPos = getExpectedPositionSec();
       const track = state.currentTrack;
 
-      // 1. Ambient Sound Layer Synchronization
+      // 1. Ambient Sound Layer Synchronization with Smooth Fade (T2-8)
       const ambAudio = ambientAudioRef.current;
       if (ambAudio) {
-        const ambVol = getEffectiveAmbientVolume(state);
-        ambAudio.volume = ambVol;
         if (state.ambientTrack && state.ambientTrack.sourceType === 'mp3') {
           const ambUrl = getTrackStreamUrl(state.ambientTrack.id);
-          if (activeAmbientIdRef.current !== state.ambientTrack.id) {
+          const ambientChanged = activeAmbientIdRef.current !== state.ambientTrack.id;
+
+          if (ambientChanged) {
+            cancelAmbientFade();
             activeAmbientIdRef.current = state.ambientTrack.id;
             ambAudio.src = ambUrl;
             ambAudio.loop = true;
+            ambAudio.volume = 0;
           }
+
           if (state.ambientIsPlaying) {
-            if (ambAudio.paused) {
-              ambAudio.play().catch(() => {});
+            if (ambAudio.paused || ambientChanged) {
+              ambAudio.volume = 0;
+              safePlayAudio(ambAudio);
+              fadeAmbientTo(ambAudio, () => effectiveAmbientVolRef.current, false);
+            } else if (ambientFadeTimerRef.current === null) {
+              ambAudio.volume = effectiveAmbientVolRef.current;
             }
           } else if (!ambAudio.paused) {
-            ambAudio.pause();
+            fadeAmbientTo(ambAudio, () => 0, true);
           }
         } else {
           activeAmbientIdRef.current = null;
-          ambAudio.pause();
+          if (!ambAudio.paused) {
+            fadeAmbientTo(ambAudio, () => 0, true);
+          } else {
+            cancelAmbientFade();
+          }
         }
       }
 
       // 2. Main Track Playback (MP3 Dual-Deck with Crossfade vs YouTube IFrame API)
       if (!track) {
+        cancelMusicCrossfade(true);
         deckA.pause();
         deckB.pause();
         ytPlayerRef.current?.pause();
@@ -314,14 +446,21 @@ export const App: React.FC = () => {
       const trackChanged = activeTrackIdRef.current !== track.id;
 
       if (track.sourceType === 'youtube' && track.youtubeId) {
-        // Fade out any playing MP3 decks
+        cancelMusicCrossfade(false);
         deckA.pause();
+        deckA.volume = 0;
         deckB.pause();
+        deckB.volume = 0;
+
+        if (trackChanged) {
+          ytConsecutiveErrorsRef.current = 0;
+          setYtErrorNotice(null);
+        }
         activeTrackIdRef.current = track.id;
 
         ytPlayerRef.current?.setVolume(targetVol);
-        // Never force-seek the Host's already-playing YouTube video unless trackChanged or explicit seek
-        const ytTargetSec = trackChanged || allowHostSeek || !isHostRef.current ? expectedPos : -1;
+        const ytTargetSec =
+          trackChanged || allowHostSeek || !isHostRef.current ? expectedPos : -1;
         ytPlayerRef.current?.loadVideo(track.youtubeId, ytTargetSec, state.isPlaying);
         return;
       }
@@ -336,53 +475,68 @@ export const App: React.FC = () => {
         const hadPreviousTrack = activeTrackIdRef.current !== null;
         activeTrackIdRef.current = track.id;
         autoAdvanceLockRef.current = null;
+        setYtErrorNotice(null);
+
+        // Always terminate any prior crossfade before starting a new transition (T2-8: no leak on rapid scene switches)
+        if (fadeTimerRef.current !== null) {
+          window.clearInterval(fadeTimerRef.current);
+          fadeTimerRef.current = null;
+          setIsCrossfading(false);
+        }
 
         const fadeSeconds = forceFadeTransition
           ? Math.max(1.5, state.crossfadeSec)
           : state.crossfadeSec;
 
         if (hadPreviousTrack && fadeSeconds > 0 && !currentDeck.paused) {
-          // Crossfade from currentDeck -> nextDeck
+          // Crossfade from currentDeck -> nextDeck using live effectiveMusicVolRef
+          const outgoingDeck = currentDeck;
+          const incomingDeck = nextDeck;
+
+          // Ensure incoming deck starts clean
+          incomingDeck.pause();
+          incomingDeck.volume = 0;
+          incomingDeck.src = getTrackStreamUrl(track.id);
+          incomingDeck.onloadedmetadata = () => {
+            if (expectedPos > 0 && Math.abs(incomingDeck.currentTime - expectedPos) > 1.5) {
+              incomingDeck.currentTime = expectedPos;
+            }
+          };
+
           activeDeckRef.current = activeDeckRef.current === 'A' ? 'B' : 'A';
-          nextDeck.src = getTrackStreamUrl(track.id);
-          nextDeck.currentTime = expectedPos;
-          nextDeck.volume = 0;
 
           if (state.isPlaying) {
-            nextDeck.play().catch(() => {});
-          }
-
-          if (fadeTimerRef.current) {
-            window.clearInterval(fadeTimerRef.current);
+            safePlayAudio(incomingDeck);
           }
 
           setIsCrossfading(true);
           const steps = 25;
-          const stepMs = (fadeSeconds * 1000) / steps;
-          const startOutgoingVol = currentDeck.volume;
+          const stepMs = Math.max(20, (fadeSeconds * 1000) / steps);
+          const startOutgoingVol = outgoingDeck.volume;
           let step = 0;
 
           fadeTimerRef.current = window.setInterval(() => {
-            step++;
+            step += 1;
             const progress = Math.min(1, step / steps);
-            currentDeck.volume = Math.max(0, startOutgoingVol * (1 - progress));
-            nextDeck.volume = Math.min(1, getEffectiveMusicVolume(state) * progress);
+            const liveTarget = effectiveMusicVolRef.current;
+
+            outgoingDeck.volume = Math.max(0, startOutgoingVol * (1 - progress));
+            incomingDeck.volume = Math.max(0, Math.min(1, liveTarget * progress));
 
             if (progress >= 1) {
-              if (fadeTimerRef.current) window.clearInterval(fadeTimerRef.current);
-              fadeTimerRef.current = null;
-              currentDeck.pause();
+              if (fadeTimerRef.current !== null) {
+                window.clearInterval(fadeTimerRef.current);
+                fadeTimerRef.current = null;
+              }
+              outgoingDeck.pause();
+              outgoingDeck.volume = 0;
               setIsCrossfading(false);
             }
           }, stepMs);
         } else {
-          // Direct switch on currentDeck
-          if (fadeTimerRef.current) {
-            window.clearInterval(fadeTimerRef.current);
-            fadeTimerRef.current = null;
-            setIsCrossfading(false);
-          }
+          // Direct switch on currentDeck; guarantee inactive deck is completely silenced
           nextDeck.pause();
+          nextDeck.volume = 0;
           currentDeck.src = getTrackStreamUrl(track.id);
           currentDeck.volume = targetVol;
           currentDeck.onloadedmetadata = () => {
@@ -391,14 +545,14 @@ export const App: React.FC = () => {
             }
           };
           if (state.isPlaying) {
-            currentDeck.play().catch(() => {});
+            safePlayAudio(currentDeck);
           } else {
             currentDeck.pause();
           }
         }
       } else {
-        // Same MP3 track: update volume, play/pause, and only seek on explicit host seek or listener drift > 2.5s
-        if (!fadeTimerRef.current) {
+        // Same MP3 track: update volume (when not crossfading), play/pause, and seek on explicit host seek or listener drift
+        if (fadeTimerRef.current === null) {
           currentDeck.volume = targetVol;
         }
         const drift = Math.abs(currentDeck.currentTime - expectedPos);
@@ -412,26 +566,39 @@ export const App: React.FC = () => {
         ) {
           currentDeck.currentTime = expectedPos;
           lastDriftCorrectionRef.current = nowMs;
-          setLastDriftFixedMs(nowMs);
         }
         if (state.isPlaying && currentDeck.paused) {
-          currentDeck.play().catch(() => {});
+          safePlayAudio(currentDeck);
         } else if (!state.isPlaying && !currentDeck.paused) {
           currentDeck.pause();
         }
       }
     },
     [
-      getEffectiveAmbientVolume,
-      getEffectiveMusicVolume,
+      cancelAmbientFade,
+      cancelMusicCrossfade,
+      computeEffectiveAmbientVolume,
+      computeEffectiveMusicVolume,
+      fadeAmbientTo,
       getExpectedPositionSec,
-      listenerUnlocked,
+      safePlayAudio,
     ]
   );
+
+  // Clean up audio fade intervals on unmount
+  useEffect(() => {
+    return () => {
+      cancelMusicCrossfade(false);
+      cancelAmbientFade();
+    };
+  }, [cancelMusicCrossfade, cancelAmbientFade]);
 
   // Unified handler to ingest RoomPlaybackState from either Socket.IO or HTTP REST
   const applyIncomingRoomState = useCallback(
     (incoming: RoomPlaybackState, allowHostSeek = false) => {
+      serverRespondedRef.current = true;
+      setWakingServer(false);
+
       lastPacketRef.current = {
         basePositionSec: incoming.positionSec,
         receivedPerfMs: performance.now(),
@@ -444,18 +611,15 @@ export const App: React.FC = () => {
         }, 0);
         return incoming;
       });
-      setListenerCount(incoming.listenerCount || 1);
-      if (!incoming.isPlaying || allowHostSeek) {
-        setDisplayPositionSec(incoming.positionSec);
-      }
-      if (incoming.currentTrack?.durationSec) {
-        setDisplayDurationSec(incoming.currentTrack.durationSec);
+      setListenerCount(incoming.listenerCount ?? 0);
+      if (typeof incoming.hostOnline === 'boolean') {
+        setHostOnline(incoming.hostOnline);
       }
     },
     [applyPlaybackStateToEngines]
   );
 
-  // Send host command via Socket.IO when connected, or via HTTP REST fallback (Serverless / Vercel)
+  // Send host command via Socket.IO when connected, or via HTTP REST fallback
   const sendHostCommand = useCallback(
     (
       action:
@@ -477,10 +641,8 @@ export const App: React.FC = () => {
     ) => {
       const isExplicitSeek = action === 'seek';
 
-      // Immediately apply seek locally on the Host so the progress bar and audio respond with zero lag
       if (isExplicitSeek && typeof extra.positionSec === 'number') {
         const targetSec = Math.max(0, extra.positionSec);
-        setDisplayPositionSec(targetSec);
         lastPacketRef.current = {
           basePositionSec: targetSec,
           receivedPerfMs: performance.now(),
@@ -514,7 +676,6 @@ export const App: React.FC = () => {
         .then((res) => {
           if (res.ok && res.state) {
             setConnStatus('connected');
-            // Ignore delayed heartbeat echo on the Host to prevent audio micro-jumps
             if (action !== 'sync_heartbeat') {
               applyIncomingRoomState(res.state, isExplicitSeek);
             }
@@ -527,7 +688,7 @@ export const App: React.FC = () => {
     [roomCode, applyIncomingRoomState]
   );
 
-  // Connect Socket.IO to backend (Railway / local) + HTTP REST synchronization fallback
+  // Connect Socket.IO to backend + HTTP REST synchronization fallback
   useEffect(() => {
     let isDisposed = false;
     let initialAuthChecked = false;
@@ -537,6 +698,9 @@ export const App: React.FC = () => {
       try {
         const res = await api.getRoom(roomCode);
         if (isDisposed || !res.state) return;
+
+        serverRespondedRef.current = true;
+        setWakingServer(false);
 
         const rttMs = Math.max(0, Date.now() - startedAt);
         oneWayLatencySecRef.current = rttMs / 2000;
@@ -553,17 +717,21 @@ export const App: React.FC = () => {
           if (!res.isHost) {
             setIsHost(false);
             setViewMode('listener');
+            setListenerUnlocked(false);
             if (!initialRoute.isListenerRoute) {
               setAuthModalOpen(true);
             }
           } else if (!initialRoute.isListenerRoute) {
             setIsHost(true);
+            setHostOnline(true);
           }
         }
 
-        // If this client is the active Host and already has roomState loaded, only update listenerCount on background polls
         if (!wasInitial && isHostRef.current && roomStateRef.current) {
-          setListenerCount(res.state.listenerCount || 1);
+          setListenerCount(res.state.listenerCount ?? 0);
+          if (typeof res.state.hostOnline === 'boolean') {
+            setHostOnline(res.state.hostOnline);
+          }
           return;
         }
 
@@ -575,17 +743,14 @@ export const App: React.FC = () => {
       }
     };
 
-    // Perform immediate HTTP fetch so room state & auth load right away
     syncViaHttp();
 
-    // Poll every 1.5s whenever Socket.IO is not actively connected (e.g. Vercel Serverless)
     const httpSyncInterval = window.setInterval(() => {
       if (!socketRef.current?.connected) {
         syncViaHttp();
       }
     }, 1500);
 
-    // On pure Vercel serverless (no external WS URL), rely 100% on fast HTTP polling to avoid WS connection errors in console
     const isVercelDeployment =
       typeof window !== 'undefined' &&
       window.location.hostname.endsWith('.vercel.app') &&
@@ -632,6 +797,7 @@ export const App: React.FC = () => {
               }
             } else if (!initialRoute.isListenerRoute) {
               setIsHost(true);
+              setHostOnline(true);
             }
             applyIncomingRoomState(res.state, false);
           }
@@ -640,6 +806,8 @@ export const App: React.FC = () => {
     };
 
     socket.on('connect', () => {
+      serverRespondedRef.current = true;
+      setWakingServer(false);
       setConnStatus('connected');
       joinCurrentRoom();
       socket.emit('clock:ping', { clientSentAt: Date.now() });
@@ -651,11 +819,17 @@ export const App: React.FC = () => {
       setOneWayLatencySec(rttMs / 2000);
     });
 
-    socket.on('room:listeners', (payload: { code: string; listenerCount: number }) => {
-      if (payload.code === roomCode) {
-        setListenerCount(payload.listenerCount);
+    socket.on(
+      'room:listeners',
+      (payload: { code: string; listenerCount: number; hostOnline?: boolean }) => {
+        if (payload.code === roomCode) {
+          setListenerCount(payload.listenerCount);
+          if (typeof payload.hostOnline === 'boolean') {
+            setHostOnline(payload.hostOnline);
+          }
+        }
       }
-    });
+    );
 
     socket.on('room:state', (incoming: RoomPlaybackState) => {
       applyIncomingRoomState(incoming, false);
@@ -682,89 +856,42 @@ export const App: React.FC = () => {
     }
   }, [localVolume, localMuted, listenerUnlocked, applyPlaybackStateToEngines]);
 
-  // Periodic UI progress ticker + Listener drift checker (~2.5s threshold with 4s cooldown) + Host crossfade auto-advance
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      if (!roomState || !roomState.currentTrack) return;
-
+  // T2-3: Resync MP3 & YouTube playback whenever the user returns to a backgrounded tab
+  const handleVisibilityResync = useCallback(() => {
+    const state = roomStateRef.current;
+    if (!state || !state.isPlaying || !listenerUnlockedRef.current) return;
+    const expected = getExpectedPositionSec();
+    if (state.currentTrack?.sourceType === 'youtube') {
+      const cur = ytPlayerRef.current?.getCurrentTime() || 0;
+      const dur = ytPlayerRef.current?.getDuration() || 0;
+      if (dur === 0 || expected < dur - 0.5) {
+        if (Math.abs(cur - expected) > 1.5) {
+          ytPlayerRef.current?.seekTo(expected);
+        }
+      }
+    } else if (state.currentTrack?.sourceType === 'mp3') {
       const activeDeck =
         activeDeckRef.current === 'A' ? deckARef.current : deckBRef.current;
-
-      if (roomState.currentTrack.sourceType === 'mp3' && activeDeck) {
-        const cur = activeDeck.currentTime || 0;
-        const dur =
-          Number.isFinite(activeDeck.duration) && activeDeck.duration > 0
-            ? activeDeck.duration
-            : roomState.currentTrack.durationSec || 0;
-
-        if (roomState.isPlaying) {
-          setDisplayPositionSec(cur);
-        }
-        if (dur > 0) {
-          setDisplayDurationSec(dur);
-        }
-
-        // Listener drift check (> 2.5s with 4s cooldown)
-        const nowMs = Date.now();
-        if (
-          !isHost &&
-          listenerUnlocked &&
-          roomState.isPlaying &&
-          activeDeck.readyState >= 2 &&
-          nowMs - lastDriftCorrectionRef.current > 4000
-        ) {
-          const expected = getExpectedPositionSec();
-          if (dur === 0 || expected < dur - 0.5) {
-            if (Math.abs(cur - expected) > 2.5) {
-              activeDeck.currentTime = expected;
-              lastDriftCorrectionRef.current = nowMs;
-              setLastDriftFixedMs(nowMs);
-            }
-          }
-        }
-
-        // Host crossfade trigger shortly before track ends
-        if (
-          isHost &&
-          roomState.isPlaying &&
-          dur > 4 &&
-          roomState.crossfadeSec > 0 &&
-          dur - cur <= roomState.crossfadeSec &&
-          autoAdvanceLockRef.current !== roomState.currentTrack.id
-        ) {
-          autoAdvanceLockRef.current = roomState.currentTrack.id;
-          sendHostCommand('next', { positionSec: cur });
-        }
-      } else if (roomState.currentTrack.sourceType === 'youtube' && ytPlayerRef.current) {
-        const cur = ytPlayerRef.current.getCurrentTime();
-        const dur = ytPlayerRef.current.getDuration();
-        if (roomState.isPlaying && cur > 0) {
-          setDisplayPositionSec(cur);
-        }
-        if (dur > 0) {
-          setDisplayDurationSec(dur);
-        }
-
-        const nowMs = Date.now();
-        if (
-          !isHost &&
-          listenerUnlocked &&
-          roomState.isPlaying &&
-          dur > 0 &&
-          nowMs - lastDriftCorrectionRef.current > 4000
-        ) {
-          const expected = getExpectedPositionSec();
-          if (Math.abs(cur - expected) > 2.5) {
-            ytPlayerRef.current.seekTo(expected);
-            lastDriftCorrectionRef.current = nowMs;
-            setLastDriftFixedMs(nowMs);
+      if (activeDeck && activeDeck.readyState >= 1) {
+        const dur = Number.isFinite(activeDeck.duration) ? activeDeck.duration : 0;
+        if (dur === 0 || expected < dur - 0.5) {
+          if (Math.abs(activeDeck.currentTime - expected) > 1.5) {
+            activeDeck.currentTime = expected;
           }
         }
       }
-    }, 500);
+    }
+  }, [getExpectedPositionSec]);
 
-    return () => window.clearInterval(timer);
-  }, [roomState, isHost, listenerUnlocked, getExpectedPositionSec, sendHostCommand]);
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        handleVisibilityResync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, [handleVisibilityResync]);
 
   // Host periodic sync heartbeat every 5s while playing
   useEffect(() => {
@@ -783,13 +910,71 @@ export const App: React.FC = () => {
     return () => window.clearInterval(hb);
   }, [isHost, roomState?.isPlaying, roomState?.currentTrack, sendHostCommand]);
 
-  // Keyboard shortcuts (1 to 9) to trigger scenes for the Host
+  // Unlock browser autoplay ("Entrar e ouvir" / "Clique para ativar o som")
+  const handleUnlockListenerAudio = useCallback(() => {
+    listenerUnlockedRef.current = true;
+    setListenerUnlocked(true);
+    setAutoplayBlocked(false);
+
+    const deckA = deckARef.current;
+    const deckB = deckBRef.current;
+    const amb = ambientAudioRef.current;
+
+    // Prime empty audio elements only when they don't already hold a playing track
+    if (deckA && deckA.paused && !deckA.src) {
+      deckA.play().then(() => deckA.pause()).catch(() => {});
+    }
+    if (deckB && deckB.paused && !deckB.src) {
+      deckB.play().then(() => deckB.pause()).catch(() => {});
+    }
+    if (amb && amb.paused && !amb.src) {
+      amb.play().then(() => amb.pause()).catch(() => {});
+    }
+
+    if (roomStateRef.current) {
+      applyPlaybackStateToEngines(roomStateRef.current, false, false);
+    }
+  }, [applyPlaybackStateToEngines]);
+
+  const ensureHostAudioUnlocked = useCallback(() => {
+    if (!listenerUnlockedRef.current) {
+      listenerUnlockedRef.current = true;
+      setListenerUnlocked(true);
+      setAutoplayBlocked(false);
+    }
+  }, []);
+
+  // T2-7: Host keyboard shortcuts — 1..9 trigger scenes, Space toggles Play/Pause
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isHost) return;
-      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
-      if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+      if (sceneModalOpen || profileModalOpen || authModalOpen) return;
+
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === 'input' ||
+        tag === 'textarea' ||
+        tag === 'select' ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
       if (e.ctrlKey || e.altKey || e.metaKey) return;
+
+      // Space toggles Play/Pause unless focus is already on a button or link
+      if (e.code === 'Space' || e.key === ' ') {
+        if (tag === 'button' || tag === 'a') return;
+        e.preventDefault();
+        ensureHostAudioUnlocked();
+        const pos = currentPositionGetterRef.current();
+        if (roomStateRef.current?.isPlaying) {
+          sendHostCommand('pause', { positionSec: pos });
+        } else {
+          sendHostCommand('play', { positionSec: pos });
+        }
+        return;
+      }
 
       const num = parseInt(e.key, 10);
       if (num >= 1 && num <= 9) {
@@ -797,28 +982,52 @@ export const App: React.FC = () => {
           scenes.find((s) => s.shortcutKey === num) || scenes[num - 1];
         if (matchScene) {
           e.preventDefault();
-          setListenerUnlocked(true);
+          ensureHostAudioUnlocked();
           sendHostCommand('trigger_scene', { sceneId: matchScene.id });
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isHost, scenes, sendHostCommand]);
+  }, [
+    isHost,
+    scenes,
+    sceneModalOpen,
+    profileModalOpen,
+    authModalOpen,
+    ensureHostAudioUnlocked,
+    sendHostCommand,
+  ]);
 
-  // Unlock browser autoplay ("Entrar e ouvir")
-  const handleUnlockListenerAudio = () => {
-    setListenerUnlocked(true);
-    const deckA = deckARef.current;
-    const deckB = deckBRef.current;
-    const amb = ambientAudioRef.current;
-    if (deckA) deckA.play().then(() => deckA.pause()).catch(() => {});
-    if (deckB) deckB.play().then(() => deckB.pause()).catch(() => {});
-    if (amb) amb.play().then(() => amb.pause()).catch(() => {});
-    if (roomState) {
-      window.setTimeout(() => applyPlaybackStateToEngines(roomState, false), 50);
-    }
-  };
+  // T2-3: Handle YouTube IFrame errors (100/101/150) with notice + auto-skip for Host
+  const handleYouTubeError = useCallback(
+    (code: number, message: string) => {
+      const currentTitle = roomStateRef.current?.currentTrack?.title || 'Faixa do YouTube';
+      const isEmbedBlockedOrMissing = code === 100 || code === 101 || code === 150;
+
+      if (isHostRef.current && isEmbedBlockedOrMissing) {
+        ytConsecutiveErrorsRef.current += 1;
+        const canAutoSkip =
+          (roomStateRef.current?.queue.length ?? 0) > 1 &&
+          ytConsecutiveErrorsRef.current <= 3;
+
+        setYtErrorNotice(
+          canAutoSkip
+            ? `Não foi possível reproduzir "${currentTitle}": ${message} Pulando automaticamente para a próxima faixa.`
+            : `Não foi possível reproduzir "${currentTitle}": ${message}`
+        );
+
+        if (canAutoSkip) {
+          window.setTimeout(() => {
+            sendHostCommand('next', { positionSec: 0 });
+          }, 900);
+        }
+      } else {
+        setYtErrorNotice(`Aviso no player do YouTube ("${currentTitle}"): ${message}`);
+      }
+    },
+    [sendHostCommand]
+  );
 
   // Copy shareable listener room URL
   const handleCopyShareLink = () => {
@@ -891,7 +1100,10 @@ export const App: React.FC = () => {
     setActiveProfileId(profileId);
     setSelectedPlaylistId(null);
     setIsHost(true);
+    setHostOnline(true);
+    listenerUnlockedRef.current = true;
     setListenerUnlocked(true);
+    setAutoplayBlocked(false);
     setConnStatus('connected');
     setAuthModalOpen(false);
     setAuthStep('password');
@@ -925,16 +1137,26 @@ export const App: React.FC = () => {
 
   const activeProfile =
     profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
-  const activeScene = scenes.find((s) => s.id === roomState?.activeSceneId) || null;
+
+  // Prefer server-provided activeSceneSummary (so listeners never need full catalog) with fallback to local scenes
+  const activeScene: ActiveSceneSummary | null =
+    roomState?.activeSceneSummary ??
+    scenes.find((s) => s.id === roomState?.activeSceneId) ??
+    null;
+
   const activePlaylist =
     playlists.find((p) => p.id === (selectedPlaylistId || roomState?.activePlaylistId)) ||
     playlists[0] ||
     null;
 
+  const isListenerView = !isHost || viewMode === 'listener';
+  const sceneAccentColor = activeScene?.color || '#cc001e';
+
   return (
-    <div className="h-screen flex flex-col bg-[#0e0e0e] text-[#f0f4f5] select-none font-sans relative overflow-hidden">
-      {/* Escannord Hard-Rabbit-4 Reactive Dotted Background */}
+    <div className="h-screen flex flex-col bg-bg-base text-ink-primary font-sans relative overflow-hidden">
+      {/* Pointer-reactive dotted background (CSS vars + rAF only on pointer:fine & no reduced-motion) */}
       <InteractiveBackground />
+
       {/* Hidden Dual-Deck HTML5 Audio Elements + Ambient Loop Element */}
       <audio
         ref={deckARef}
@@ -956,120 +1178,137 @@ export const App: React.FC = () => {
       />
       <audio ref={ambientAudioRef} preload="auto" loop />
 
-      {/* Top Navigation & Live Room Bar */}
-      <header className="sticky top-0 z-30 border-b border-[#24242b] bg-[#0e0e0e]/95 backdrop-blur-md px-4 lg:px-6 py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Brand & Mobile Menu Toggle */}
-          <div className="flex items-center gap-3">
-            {isHost && (
-              <button
-                onClick={() => setSidebarOpen(!sidebarOpen)}
-                className="taste-btn lg:hidden rounded-lg border border-[#2a2a33] bg-[#141417] p-2 text-[#f0f4f5] hover:bg-[#23232a]"
-                title={sidebarOpen ? 'Fechar menu lateral' : 'Abrir menu de playlists'}
-              >
-                {sidebarOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-              </button>
-            )}
+      {/* YouTube IFrame Player (>=200x200px docked mini-player when active & unlocked; hidden before unlock) */}
+      <YouTubeEmbedPlayer
+        ref={ytPlayerRef}
+        active={roomState?.currentTrack?.sourceType === 'youtube'}
+        unlocked={listenerUnlocked}
+        onEnded={() => {
+          if (isHost) sendHostCommand('next', { positionSec: 0 });
+        }}
+        onDurationChange={(d) => setYtDurationSec(d)}
+        onError={handleYouTubeError}
+        onVisibilityResync={handleVisibilityResync}
+        onAutoplayBlocked={() => {
+          if (!isHostRef.current) {
+            setAutoplayBlocked(true);
+            setListenerUnlocked(false);
+          }
+        }}
+      />
 
-            <div
-              onClick={() => setViewMode(isHost ? 'scenes' : 'listener')}
-              className="flex items-center gap-3 cursor-pointer group"
-            >
-              <div className="taste-btn group-hover:scale-105 transition flex items-center justify-center">
-                <WalrusLogo size={36} />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h1 className="font-sans text-base font-extrabold tracking-tight text-[#f0f4f5] leading-none">
-                    AMBIÊNCIA
-                  </h1>
-                  {/* Micro color dots badge from reference image */}
-                  <div className="flex items-center gap-1 bg-[#1a1a1f] px-1.5 py-0.5 rounded-full border border-[#2a2a33]">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#f59e0b]"></span>
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#2563eb]"></span>
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#cc001e]"></span>
-                  </div>
-                </div>
-                <span className="text-[10px] font-mono text-[#cbd5e1] tracking-wide">
-                  Design Edge Audio Engine
-                </span>
-              </div>
-            </div>
-          </div>
+      {/* Top Navigation & Live Room Bar */}
+      <header className="sticky top-0 z-30 border-b border-border-subtle bg-bg-base/95 backdrop-blur-md px-6 py-3">
+        <div className="flex items-center justify-between gap-4">
+          {/* Brand Button */}
+          <button
+            type="button"
+            onClick={() => setViewMode(isHost ? 'scenes' : 'listener')}
+            className="flex items-center gap-3 text-left group rounded-lg pr-2"
+            aria-label="Ir para a tela principal do Ambiência"
+          >
+            <span className="taste-btn group-hover:scale-105 flex items-center justify-center">
+              <WalrusLogo size={36} />
+            </span>
+            <span>
+              <span className="block font-display text-lg font-bold tracking-tight text-ink-primary leading-none">
+                Ambiência
+              </span>
+              <span className="block text-[11px] text-ink-secondary mt-0.5 leading-none">
+                Mesa sonora sincronizada
+              </span>
+            </span>
+          </button>
 
           {/* Center View Switcher Tabs */}
-          <nav className="flex items-center gap-1 rounded-lg bg-[#141417] p-1 border border-[#2a2a33]">
+          <nav
+            aria-label="Navegação principal"
+            className="flex items-center gap-1 rounded-lg bg-bg-surface p-1 border border-border-default"
+          >
             {isHost && (
               <>
                 <button
+                  type="button"
                   onClick={() => setViewMode('scenes')}
-                  className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-bold transition ${
+                  aria-current={viewMode === 'scenes' ? 'page' : undefined}
+                  className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold ${
                     viewMode === 'scenes'
-                      ? 'bg-[#cc001e] text-white shadow-brand-glow-sm'
-                      : 'text-[#f0f4f5] bg-[#1a1a1f] hover:bg-[#25252d]'
+                      ? 'bg-accent text-white shadow-brand-glow-sm'
+                      : 'text-ink-primary bg-bg-elevated hover:bg-bg-hover'
                   }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5" />
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Cenas</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setViewMode('playlist')}
-                  className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-bold transition ${
+                  aria-current={viewMode === 'playlist' ? 'page' : undefined}
+                  className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold ${
                     viewMode === 'playlist'
-                      ? 'bg-[#cc001e] text-white shadow-brand-glow-sm'
-                      : 'text-[#f0f4f5] bg-[#1a1a1f] hover:bg-[#25252d]'
+                      ? 'bg-accent text-white shadow-brand-glow-sm'
+                      : 'text-ink-primary bg-bg-elevated hover:bg-bg-hover'
                   }`}
                 >
-                  <ListMusic className="w-3.5 h-3.5" />
+                  <ListMusic className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Playlists</span>
                 </button>
 
                 <button
+                  type="button"
                   onClick={() => setViewMode('library')}
-                  className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-bold transition ${
+                  aria-current={viewMode === 'library' ? 'page' : undefined}
+                  className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold ${
                     viewMode === 'library'
-                      ? 'bg-[#cc001e] text-white shadow-brand-glow-sm'
-                      : 'text-[#f0f4f5] bg-[#1a1a1f] hover:bg-[#25252d]'
+                      ? 'bg-accent text-white shadow-brand-glow-sm'
+                      : 'text-ink-primary bg-bg-elevated hover:bg-bg-hover'
                   }`}
                 >
-                  <Library className="w-3.5 h-3.5" />
+                  <Library className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Biblioteca</span>
                 </button>
               </>
             )}
 
             <button
+              type="button"
               onClick={() => setViewMode('listener')}
-              className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-bold transition ${
+              aria-current={viewMode === 'listener' ? 'page' : undefined}
+              className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold ${
                 viewMode === 'listener'
-                  ? 'bg-[#f0f4f5] text-[#0e0e0e] shadow-sm'
-                  : 'text-[#f0f4f5] bg-[#1a1a1f] hover:bg-[#25252d]'
+                  ? 'bg-ink-primary text-bg-base shadow-sm'
+                  : 'text-ink-primary bg-bg-elevated hover:bg-bg-hover'
               }`}
             >
-              <Headphones className="w-3.5 h-3.5 text-[#cc001e]" />
-              <span>Modo Ouvinte</span>
+              <Headphones
+                className={`w-3.5 h-3.5 ${
+                  viewMode === 'listener' ? 'text-accent' : 'text-accent-text'
+                }`}
+                aria-hidden="true"
+              />
+              <span>Modo ouvinte</span>
             </button>
           </nav>
 
           {/* Right Room Sync & Host Controls */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2">
             {/* Connection Status Pill */}
             <div
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold border ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium border ${
                 connStatus === 'connected'
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                  ? 'border-status-ok/30 bg-status-ok/10 text-emerald-300'
                   : connStatus === 'reconnecting'
-                  ? 'border-[#f59e0b]/30 bg-[#f59e0b]/10 text-[#f59e0b]'
-                  : 'border-[#cc001e]/30 bg-[#cc001e]/10 text-[#cc001e]'
+                  ? 'border-status-warn/30 bg-status-warn/10 text-amber-300'
+                  : 'border-accent/35 bg-accent/10 text-accent-text'
               }`}
             >
               {connStatus === 'connected' ? (
-                <Wifi className="w-3 h-3" />
+                <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
               ) : connStatus === 'reconnecting' ? (
-                <RefreshCw className="w-3 h-3 animate-spin" />
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
               ) : (
-                <WifiOff className="w-3 h-3" />
+                <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
               )}
               <span>
                 {connStatus === 'connected'
@@ -1082,35 +1321,36 @@ export const App: React.FC = () => {
 
             {/* Listener Count Pill */}
             <div
-              className="inline-flex items-center gap-1.5 rounded-full border border-[#2a2a33] bg-[#141417] px-3 py-1 text-xs text-[#f0f4f5]"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border-default bg-bg-surface px-3 py-1 text-xs text-ink-primary"
               title="Ouvintes conectados nesta sala em tempo real"
             >
-              <Users className="w-3.5 h-3.5 text-[#cc001e]" />
-              <span className="font-mono font-bold">{listenerCount}</span>
-              <span className="hidden sm:inline text-[#cbd5e1] text-[11px]">
+              <Users className="w-3.5 h-3.5 text-accent-text" aria-hidden="true" />
+              <span className="font-mono font-bold tabular-nums">{listenerCount}</span>
+              <span className="text-ink-secondary">
                 {listenerCount === 1 ? 'ouvinte' : 'ouvintes'}
               </span>
             </div>
 
             {/* Room Code & Share Link */}
-            <div className="flex items-center rounded-lg border border-[#2a2a33] bg-[#141417] overflow-hidden">
-              <span className="px-3 py-1 text-xs font-mono font-bold text-[#cc001e] tracking-wider">
+            <div className="flex items-center rounded-lg border border-border-default bg-bg-surface overflow-hidden">
+              <span className="px-3 py-1 text-xs font-mono font-bold text-accent-text tracking-wider">
                 /sala/{roomCode}
               </span>
               <button
+                type="button"
                 onClick={handleCopyShareLink}
-                className="taste-btn border-l border-[#2a2a33] px-3 py-1 text-xs text-[#f0f4f5] hover:bg-[#cc001e] hover:text-white transition flex items-center gap-1.5"
+                className="taste-btn border-l border-border-default px-3 py-1 text-xs text-ink-primary hover:bg-accent hover:text-white flex items-center gap-1.5"
                 title="Copiar link para ouvintes"
               >
                 {copiedLink ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Copiado!</span>
+                    <Check className="w-3.5 h-3.5 text-status-ok" aria-hidden="true" />
+                    <span>Copiado</span>
                   </>
                 ) : (
                   <>
-                    <Share2 className="w-3.5 h-3.5 text-[#cc001e]" />
-                    <span className="hidden sm:inline">Compartilhar</span>
+                    <Share2 className="w-3.5 h-3.5 text-accent-text" aria-hidden="true" />
+                    <span>Compartilhar</span>
                   </>
                 )}
               </button>
@@ -1118,35 +1358,34 @@ export const App: React.FC = () => {
 
             {isHost && (
               <button
+                type="button"
                 onClick={handleCreateNewRoom}
-                className="taste-btn rounded-lg border border-[#2a2a33] bg-[#141417] hover:bg-[#23232a] px-3 py-1 text-xs text-[#cbd5e1] hover:text-[#f0f4f5]"
+                className="taste-btn rounded-lg border border-border-default bg-bg-surface hover:bg-bg-hover px-3 py-1 text-xs text-ink-secondary hover:text-ink-primary"
                 title="Gerar nova sala com código curto"
               >
-                + Nova Sala
+                + Nova sala
               </button>
             )}
 
             {/* Master Profile Switcher */}
             {isHost && activeProfile && (
               <button
+                type="button"
                 onClick={() => setProfileModalOpen(true)}
-                className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-[#2a2a33] bg-[#141417] hover:border-[#cc001e] hover:bg-[#1d181b] px-2.5 py-1 text-xs font-semibold text-[#f0f4f5] transition"
+                className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-bg-surface hover:border-accent hover:bg-bg-elevated px-2.5 py-1 text-xs font-semibold text-ink-primary"
                 title={`Perfil ativo: ${activeProfile.name} (clique para trocar ou criar perfis de mestre)`}
               >
-                <span className="text-sm leading-none">{activeProfile.avatar}</span>
-                <span
-                  className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: activeProfile.color || '#cc001e' }}
-                />
-                <span className="max-w-[110px] truncate hidden sm:inline">
-                  {activeProfile.name}
+                <span className="text-sm leading-none" aria-hidden="true">
+                  {activeProfile.avatar}
                 </span>
-                <ChevronDown className="w-3.5 h-3.5 text-[#cbd5e1]" />
+                <span className="max-w-[120px] truncate">{activeProfile.name}</span>
+                <ChevronDown className="w-3.5 h-3.5 text-ink-secondary" aria-hidden="true" />
               </button>
             )}
 
             {/* Host Mode Toggle */}
             <button
+              type="button"
               onClick={() => {
                 if (isHost) {
                   setIsHost(false);
@@ -1157,10 +1396,10 @@ export const App: React.FC = () => {
                   setAuthModalOpen(true);
                 }
               }}
-              className={`taste-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold border transition ${
+              className={`taste-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold border ${
                 isHost
-                  ? 'border-[#cc001e] bg-[#cc001e]/15 text-white shadow-brand-glow-sm'
-                  : 'border-[#2a2a33] bg-[#141417] text-[#cbd5e1] hover:text-[#f0f4f5] hover:border-[#3d3d47]'
+                  ? 'border-accent bg-accent/15 text-white shadow-brand-glow-sm'
+                  : 'border-border-default bg-bg-surface text-ink-secondary hover:text-ink-primary hover:border-border-strong'
               }`}
               title={
                 isHost
@@ -1170,13 +1409,13 @@ export const App: React.FC = () => {
             >
               {isHost ? (
                 <>
-                  <Unlock className="w-3.5 h-3.5 text-[#cc001e]" />
-                  <span className="hidden md:inline">Anfitrião Ativo</span>
+                  <Unlock className="w-3.5 h-3.5 text-accent-text" aria-hidden="true" />
+                  <span>Anfitrião ativo</span>
                 </>
               ) : (
                 <>
-                  <Lock className="w-3.5 h-3.5 text-[#cbd5e1]" />
-                  <span className="hidden md:inline">Painel do Mestre</span>
+                  <Lock className="w-3.5 h-3.5 text-ink-secondary" aria-hidden="true" />
+                  <span>Painel do mestre</span>
                 </>
               )}
             </button>
@@ -1184,86 +1423,93 @@ export const App: React.FC = () => {
         </div>
       </header>
 
+      {/* Cold-start notice after 3s without server answer (T2-9) */}
+      {wakingServer && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="relative z-20 border-b border-status-warn/35 bg-status-warn/10 px-6 py-2.5 text-xs text-amber-200 flex items-center justify-center gap-2.5"
+        >
+          <RefreshCw className="w-3.5 h-3.5 animate-spin text-status-warn shrink-0" aria-hidden="true" />
+          <span>
+            Acordando servidor gratuito… Isso pode levar alguns segundos na primeira conexão.
+          </span>
+        </div>
+      )}
+
+      {/* YouTube playback error notice (T2-3) */}
+      {ytErrorNotice && (
+        <div
+          role="alert"
+          className="relative z-20 border-b border-accent/40 bg-accent/15 px-6 py-2.5 text-xs text-ink-primary flex items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-accent-text shrink-0" aria-hidden="true" />
+            <span>{ytErrorNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setYtErrorNotice(null)}
+            aria-label="Dispensar aviso do YouTube"
+            className="taste-btn p-1 rounded text-ink-secondary hover:text-ink-primary"
+          >
+            <X className="w-3.5 h-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
       {/* Main Middle Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative z-10">
-        {/* Left Sidebar Overlay & Adaptive Docked Panel */}
+        {/* Left Docked Sidebar (Host Desktop) */}
         {isHost && (
-          <>
-            {/* Mobile / Tablet Backdrop */}
-            {sidebarOpen && (
-              <div
-                onClick={() => setSidebarOpen(false)}
-                className="fixed inset-0 bg-black/80 backdrop-blur-sm z-40 lg:hidden animate-in fade-in duration-200"
-                aria-hidden="true"
-              />
-            )}
-
-            <aside
-              className={`
-                fixed inset-y-0 left-0 z-50 w-72 sm:w-80 bg-[#0e0e0e] border-r border-[#24242b] p-4 pb-28 lg:pb-32 overflow-y-auto space-y-6 shadow-2xl transition-transform duration-300 ease-in-out
-                ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
-                lg:translate-x-0 lg:static lg:block lg:shadow-none lg:z-auto lg:h-full
-                lg:w-64 xl:w-72 2xl:w-80 shrink-0
-              `}
-            >
-              {/* Mobile Drawer Header */}
-              <div className="flex lg:hidden items-center justify-between pb-3 border-b border-[#24242b]">
-                <div className="flex items-center gap-2.5">
-                  <WalrusLogo size={28} />
-                  <span className="font-sans text-xs font-extrabold text-[#f0f4f5]">Menu do Mestre</span>
-                </div>
-                <button
-                  onClick={() => setSidebarOpen(false)}
-                  className="taste-btn p-1.5 rounded-lg bg-[#1a1a1f] text-[#f0f4f5] hover:bg-[#25252d]"
-                  title="Fechar menu lateral"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
+          <aside className="w-72 xl:w-80 bg-bg-base border-r border-border-subtle p-4 pb-32 overflow-y-auto space-y-6 shrink-0 h-full">
             {/* Active Master Profile Card in Sidebar */}
             {activeProfile && (
-              <div
+              <button
+                type="button"
                 onClick={() => setProfileModalOpen(true)}
-                className="taste-card rounded-lg border border-[#2a2a33] bg-[#141417] hover:border-[#cc001e]/70 p-3 cursor-pointer transition flex items-center justify-between gap-2.5"
+                className="taste-card w-full text-left rounded-xl border border-border-default bg-bg-surface hover:border-accent/70 p-3 flex items-center justify-between gap-2.5"
                 title="Trocar ou gerenciar perfis de mestre"
               >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className="w-9 h-9 rounded-md flex items-center justify-center text-lg shrink-0 border"
+                <span className="flex items-center gap-2.5 min-w-0">
+                  <span
+                    className="w-9 h-9 rounded-lg flex items-center justify-center text-lg shrink-0 border"
                     style={{
                       backgroundColor: `${activeProfile.color || '#cc001e'}1a`,
                       borderColor: `${activeProfile.color || '#cc001e'}55`,
                     }}
+                    aria-hidden="true"
                   >
                     {activeProfile.avatar}
-                  </div>
-                  <div className="min-w-0">
-                    <span className="block text-[9px] font-mono uppercase tracking-wider text-[#cc001e] font-bold">
-                      Perfil do Mestre
+                  </span>
+                  <span className="min-w-0 block">
+                    <span className="block text-[11px] text-accent-text font-semibold">
+                      Perfil do mestre
                     </span>
-                    <p className="text-xs font-extrabold text-[#f0f4f5] truncate">
+                    <span className="block text-xs font-bold text-ink-primary truncate">
                       {activeProfile.name}
-                    </p>
-                  </div>
-                </div>
-                <span className="text-[10px] font-semibold px-2 py-1 rounded-md bg-[#1f1f26] border border-[#2a2a33] text-[#cbd5e1] shrink-0">
+                    </span>
+                  </span>
+                </span>
+                <span className="text-xs font-semibold px-2.5 py-1 rounded-md bg-bg-elevated border border-border-default text-ink-secondary shrink-0">
                   Trocar
                 </span>
-              </div>
+              </button>
             )}
 
             {/* Playlists Section */}
             <div>
               <div className="flex items-center justify-between mb-3">
-                <h2 className="text-[11px] font-bold uppercase tracking-wider text-[#cbd5e1] flex items-center gap-1.5">
-                  <ListMusic className="w-4 h-4 text-[#cc001e]" />
+                <h2 className="text-xs font-bold text-ink-secondary flex items-center gap-1.5">
+                  <ListMusic className="w-4 h-4 text-accent-text" aria-hidden="true" />
                   <span>Playlists ({playlists.length})</span>
                 </h2>
                 <button
+                  type="button"
                   onClick={() => setCreatingPlaylist(!creatingPlaylist)}
-                  className="taste-btn rounded-md bg-[#cc001e]/15 border border-[#cc001e]/30 px-2.5 py-1 text-xs font-bold text-[#cc001e] hover:bg-[#cc001e] hover:text-white transition flex items-center gap-1"
+                  className="taste-btn rounded-md bg-accent/15 border border-accent/35 px-2.5 py-1 text-xs font-semibold text-accent-text hover:bg-accent hover:text-white flex items-center gap-1"
                 >
-                  <Plus className="w-3.5 h-3.5" /> Nova
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" /> Nova
                 </button>
               </div>
 
@@ -1271,15 +1517,16 @@ export const App: React.FC = () => {
                 <form onSubmit={handleCreatePlaylist} className="mb-3 flex gap-1.5">
                   <input
                     type="text"
+                    aria-label="Nome da nova playlist"
                     value={newPlaylistName}
                     onChange={(e) => setNewPlaylistName(e.target.value)}
                     placeholder="Nome da playlist..."
-                    className="flex-1 rounded-md border border-[#2a2a33] bg-[#141417] px-3 py-1.5 text-xs text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none"
+                    className="flex-1 rounded-md border border-border-default bg-bg-surface px-3 py-1.5 text-xs text-ink-primary placeholder-ink-muted focus:border-accent"
                     autoFocus
                   />
                   <button
                     type="submit"
-                    className="taste-btn rounded-md bg-[#cc001e] px-3 py-1.5 text-xs font-bold text-white shadow-brand-glow-sm"
+                    className="taste-btn rounded-md bg-accent hover:bg-accent-hover px-3 py-1.5 text-xs font-bold text-white shadow-brand-glow-sm"
                   >
                     Criar
                   </button>
@@ -1288,13 +1535,14 @@ export const App: React.FC = () => {
 
               <div className="space-y-1.5">
                 {playlists.length === 0 && (
-                  <div className="rounded-lg border border-dashed border-[#2a2a33] bg-[#141417]/60 px-3 py-4 text-center">
-                    <p className="text-[11px] text-[#cbd5e1]">
+                  <div className="rounded-xl border border-dashed border-border-default bg-bg-surface/60 px-3 py-4 text-center">
+                    <p className="text-xs text-ink-secondary">
                       Nenhuma playlist neste perfil ainda.
                     </p>
                     <button
+                      type="button"
                       onClick={() => setCreatingPlaylist(true)}
-                      className="mt-2 text-[11px] font-bold text-[#cc001e] hover:underline"
+                      className="mt-2 text-xs font-semibold text-accent-text hover:underline"
                     >
                       + Criar primeira playlist
                     </button>
@@ -1308,41 +1556,42 @@ export const App: React.FC = () => {
                   return (
                     <div
                       key={pl.id}
-                      onClick={() => {
-                        setSelectedPlaylistId(pl.id);
-                        setViewMode('playlist');
-                        setSidebarOpen(false);
-                      }}
-                      className={`taste-card group rounded-lg border px-3.5 py-2.5 cursor-pointer transition flex items-center justify-between gap-2 ${
+                      className={`taste-card rounded-xl border px-3 py-2 flex items-center justify-between gap-2 ${
                         isSelected
-                          ? 'border-[#cc001e] bg-[#cc001e]/15 text-white shadow-brand-glow-sm'
+                          ? 'border-accent bg-accent/15 text-white shadow-brand-glow-sm'
                           : isPlayingPl
-                          ? 'border-[#cc001e]/50 bg-[#141417] text-[#f0f4f5]'
-                          : 'border-[#24242b] bg-[#141417] hover:bg-[#1f1f26] text-[#f0f4f5]'
+                          ? 'border-accent/50 bg-bg-surface text-ink-primary'
+                          : 'border-border-subtle bg-bg-surface hover:bg-bg-elevated text-ink-primary'
                       }`}
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          {isPlayingPl && (
-                            <span className="w-2 h-2 rounded-full bg-[#cc001e] animate-pulse shrink-0" />
-                          )}
-                          <p className="text-xs font-bold truncate text-[#f0f4f5]">{pl.name}</p>
-                        </div>
-                        <p className="text-[10px] font-mono text-[#cbd5e1] mt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPlaylistId(pl.id);
+                          setViewMode('playlist');
+                        }}
+                        className="min-w-0 flex-1 text-left rounded"
+                      >
+                        <span className="block text-xs font-bold truncate text-ink-primary">
+                          {pl.name}
+                        </span>
+                        <span className="block text-[11px] font-mono tabular-nums text-ink-secondary mt-0.5">
                           {pl.tracks.length} {pl.tracks.length === 1 ? 'faixa' : 'faixas'}
-                        </p>
-                      </div>
+                          {isPlayingPl ? ' · em execução' : ''}
+                        </span>
+                      </button>
 
                       <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setListenerUnlocked(true);
+                        type="button"
+                        onClick={() => {
+                          ensureHostAudioUnlocked();
                           sendHostCommand('set_playlist', { playlistId: pl.id });
                         }}
-                        className="opacity-100 w-7 h-7 rounded-md bg-[#23232a] hover:bg-[#cc001e] hover:text-white flex items-center justify-center text-[#cbd5e1] transition shrink-0"
+                        aria-label={`Tocar playlist ${pl.name} na sala`}
+                        className="taste-btn w-7 h-7 rounded-md bg-bg-hover hover:bg-accent hover:text-white flex items-center justify-center text-ink-secondary shrink-0"
                         title="Tocar esta playlist na sala"
                       >
-                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" aria-hidden="true" />
                       </button>
                     </div>
                   );
@@ -1351,24 +1600,29 @@ export const App: React.FC = () => {
             </div>
 
             {/* Ambient Sound Layer Mixer */}
-            <div className="taste-card rounded-md border border-[#2a2a33] bg-[#141417] p-4 space-y-3">
+            <div className="taste-card rounded-xl border border-border-default bg-bg-surface p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#cc001e] flex items-center gap-1.5">
-                  <CloudRain className="w-4 h-4 text-[#cc001e]" />
-                  Camada Ambiente (Loop)
-                </span>
+                <label
+                  htmlFor="sidebar-ambient-select"
+                  className="text-xs font-bold text-accent-text flex items-center gap-1.5"
+                >
+                  <CloudRain className="w-4 h-4 text-accent-text" aria-hidden="true" />
+                  Camada ambiente (loop)
+                </label>
                 <button
+                  type="button"
                   onClick={() => {
-                    setListenerUnlocked(true);
+                    ensureHostAudioUnlocked();
                     sendHostCommand('set_ambient', {
                       ambientIsPlaying: !roomState?.ambientIsPlaying,
                     });
                   }}
                   disabled={!roomState?.ambientTrack}
-                  className={`taste-btn px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider transition ${
+                  aria-pressed={Boolean(roomState?.ambientIsPlaying)}
+                  className={`taste-btn px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
                     roomState?.ambientIsPlaying
-                      ? 'bg-[#cc001e] text-white shadow-brand-glow-sm'
-                      : 'bg-[#23232a] text-[#cbd5e1] hover:text-white disabled:opacity-40'
+                      ? 'bg-accent text-white shadow-brand-glow-sm'
+                      : 'bg-bg-hover text-ink-secondary hover:text-white disabled:opacity-40'
                   }`}
                 >
                   {roomState?.ambientIsPlaying ? 'Ativo' : 'Pausa'}
@@ -1376,36 +1630,38 @@ export const App: React.FC = () => {
               </div>
 
               <select
+                id="sidebar-ambient-select"
                 value={roomState?.ambientTrack?.id || ''}
                 onChange={(e) => {
                   const val = e.target.value;
-                  setListenerUnlocked(true);
+                  ensureHostAudioUnlocked();
                   sendHostCommand('set_ambient', {
                     ambientTrackId: val || null,
                     ambientIsPlaying: Boolean(val),
                   });
                 }}
-                className="w-full rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-3 py-2 text-xs text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none"
+                className="w-full rounded-lg border border-border-default bg-bg-base px-3 py-2 text-xs text-ink-primary focus:border-accent"
               >
                 <option value="">-- Nenhum som ambiente --</option>
                 {tracks
                   .filter((t) => t.sourceType === 'mp3')
                   .map((t) => (
                     <option key={t.id} value={t.id}>
-                      {t.isAmbient ? '🌧️ ' : '🎵 '}
+                      {t.isAmbient ? '[Ambiente] ' : '[Áudio] '}
                       {t.title}
                     </option>
                   ))}
               </select>
 
               <div className="space-y-1 pt-1">
-                <div className="flex items-center justify-between text-[11px] text-[#cbd5e1]">
-                  <span>Volume Ambiente</span>
-                  <span className="font-mono text-[#f0f4f5]">
+                <div className="flex items-center justify-between text-xs text-ink-secondary">
+                  <label htmlFor="sidebar-ambient-vol">Volume ambiente</label>
+                  <span className="font-mono tabular-nums text-ink-primary">
                     {Math.round((roomState?.ambientVolume ?? 0.35) * 100)}%
                   </span>
                 </div>
                 <input
+                  id="sidebar-ambient-vol"
                   type="range"
                   min={0}
                   max={1}
@@ -1416,23 +1672,27 @@ export const App: React.FC = () => {
                       ambientVolume: parseFloat(e.target.value),
                     })
                   }
-                  className="w-full accent-[#cc001e] cursor-pointer"
+                  className="w-full cursor-pointer"
                 />
               </div>
             </div>
 
             {/* Crossfade Configuration Card */}
-            <div className="taste-card rounded-md border border-[#2a2a33] bg-[#141417] p-4 space-y-2.5">
+            <div className="taste-card rounded-xl border border-border-default bg-bg-surface p-4 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#cc001e] flex items-center gap-1.5">
-                  <Sliders className="w-3.5 h-3.5" />
+                <label
+                  htmlFor="sidebar-crossfade-range"
+                  className="text-xs font-bold text-accent-text flex items-center gap-1.5"
+                >
+                  <Sliders className="w-3.5 h-3.5" aria-hidden="true" />
                   Crossfade MP3
-                </span>
-                <span className="text-xs font-mono font-bold text-[#f0f4f5]">
+                </label>
+                <span className="text-xs font-mono tabular-nums font-bold text-ink-primary">
                   {roomState?.crossfadeSec ?? 3}s
                 </span>
               </div>
               <input
+                id="sidebar-crossfade-range"
                 type="range"
                 min={0}
                 max={10}
@@ -1443,65 +1703,81 @@ export const App: React.FC = () => {
                     crossfadeSec: parseInt(e.target.value, 10),
                   })
                 }
-                className="w-full accent-[#cc001e] cursor-pointer"
+                className="w-full cursor-pointer"
               />
-              <p className="text-[10px] text-[#cbd5e1] leading-relaxed">
+              <p className="text-xs text-ink-secondary leading-relaxed">
                 Transição contínua com fade out e fade in entre faixas e cenas.
               </p>
             </div>
           </aside>
-          </>
         )}
 
         {/* Central Workspace */}
-        <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto w-full pb-28 lg:pb-32">
-          {loadingCatalog ? (
-            <div className="flex flex-col items-center justify-center py-24 text-[#cbd5e1] gap-3">
-              <RefreshCw className="w-8 h-8 animate-spin text-[#cc001e]" />
-              <p className="text-sm font-semibold">Carregando estúdio Ambiência...</p>
+        <main className="flex-1 overflow-y-auto p-8 max-w-6xl mx-auto w-full pb-32">
+          {loadingCatalog && isHost ? (
+            <div className="flex flex-col items-center justify-center py-24 text-ink-secondary gap-3">
+              <RefreshCw className="w-8 h-8 animate-spin text-accent-text" aria-hidden="true" />
+              <p className="text-sm font-semibold text-ink-primary">
+                {wakingServer
+                  ? 'Acordando servidor gratuito…'
+                  : 'Carregando estúdio Ambiência...'}
+              </p>
             </div>
           ) : viewMode === 'scenes' && isHost ? (
             /* ==================== SCENE PAD VIEW ==================== */
             <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center justify-between gap-4">
                 <div>
-                  <h2 className="font-sans text-2xl font-extrabold tracking-tight text-[#f0f4f5] flex items-center gap-3">
-                    <span>Painel de Cenas (Situações)</span>
+                  <h1 className="font-display text-2xl font-bold tracking-tight text-ink-primary flex items-center gap-3">
+                    <span>Painel de Cenas</span>
                     {isCrossfading && (
-                      <span className="text-xs font-mono rounded-full bg-[#cc001e]/20 border border-[#cc001e]/40 text-[#f0f4f5] px-3 py-0.5 animate-pulse">
-                        Crossfade ativo...
+                      <span className="text-xs font-mono rounded-full bg-accent/20 border border-accent/40 text-ink-primary px-3 py-0.5">
+                        Crossfade ativo
                       </span>
                     )}
-                  </h2>
-                  <p className="text-xs text-[#cbd5e1] mt-1">
-                    Dispare cenas instantaneamente no clique ou teclas <kbd className="px-2 py-0.5 rounded-lg bg-[#1a1a1f] border border-[#2a2a33] font-mono text-[#f0f4f5]">1</kbd> a <kbd className="px-2 py-0.5 rounded-lg bg-[#1a1a1f] border border-[#2a2a33] font-mono text-[#f0f4f5]">9</kbd>.
+                  </h1>
+                  <p className="text-xs text-ink-secondary mt-1">
+                    Dispare cenas no clique ou pelas teclas{' '}
+                    <kbd className="px-1.5 py-0.5 rounded bg-bg-elevated border border-border-default font-mono text-ink-primary">
+                      1
+                    </kbd>{' '}
+                    a{' '}
+                    <kbd className="px-1.5 py-0.5 rounded bg-bg-elevated border border-border-default font-mono text-ink-primary">
+                      9
+                    </kbd>
+                    , e use{' '}
+                    <kbd className="px-1.5 py-0.5 rounded bg-bg-elevated border border-border-default font-mono text-ink-primary">
+                      Espaço
+                    </kbd>{' '}
+                    para pausar ou retomar.
                   </p>
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => {
                     setEditingScene(null);
                     setSceneModalOpen(true);
                   }}
-                  className="taste-btn inline-flex items-center gap-2 rounded-lg bg-[#cc001e] hover:bg-[#e00022] text-white font-bold px-5 py-2.5 text-xs shadow-brand-glow transition self-start sm:self-auto"
+                  className="taste-btn inline-flex items-center gap-2 rounded-lg bg-accent hover:bg-accent-hover text-white font-bold px-5 py-2.5 text-xs shadow-brand-glow"
                 >
-                  <Plus className="w-4 h-4" />
-                  Novo Botão de Cena
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  Novo botão de cena
                 </button>
               </div>
 
               {scenes.length === 0 ? (
-                <div className="rounded-md border border-[#2a2a33] bg-[#141417]/50 p-12 text-center">
-                  <Sparkles className="w-8 h-8 text-[#cc001e] mx-auto mb-2" />
-                  <p className="text-sm text-[#f0f4f5] font-bold">
+                <div className="rounded-xl border border-border-default bg-bg-surface p-12 text-center">
+                  <Sparkles className="w-8 h-8 text-accent-text mx-auto mb-2" aria-hidden="true" />
+                  <p className="text-sm text-ink-primary font-bold">
                     Nenhum botão de cena cadastrado
                   </p>
-                  <p className="text-xs text-[#cbd5e1] mt-1">
-                    Crie botões como 🌲 Floresta, ⚔️ Batalha ou 🏰 Taverna para engajar sua mesa.
+                  <p className="text-xs text-ink-secondary mt-1">
+                    Crie botões como Floresta, Batalha ou Taverna para conduzir a atmosfera da sua mesa.
                   </p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="grid grid-cols-3 gap-4">
                   {scenes.map((scene, index) => {
                     const isActive =
                       roomState?.activeSceneId === scene.id && roomState?.isPlaying;
@@ -1513,88 +1789,87 @@ export const App: React.FC = () => {
                     return (
                       <div
                         key={scene.id}
-                        onClick={() => {
-                          setListenerUnlocked(true);
-                          sendHostCommand('trigger_scene', { sceneId: scene.id });
-                        }}
-                        style={{
-                          borderColor: isSelectedScene ? '#cc001e' : undefined,
-                          boxShadow: isActive
-                            ? `0 0 32px -4px rgba(204, 0, 30, 0.6)`
-                            : undefined,
-                        }}
-                        className={`taste-card group relative rounded-md border-2 p-5 cursor-pointer transition-all duration-200 overflow-hidden ${
+                        className={`taste-card group relative rounded-xl border-2 p-5 overflow-hidden ${
                           isActive
-                            ? 'bg-[#1b1417] border-[#cc001e] scene-active-glow'
+                            ? 'bg-accent/10 border-accent scene-active-glow'
                             : isSelectedScene
-                            ? 'bg-[#181518] border-[#cc001e]'
-                            : 'border-[#24242b] bg-[#141417] hover:border-[#3d3d47] hover:bg-[#19191e]'
+                            ? 'bg-bg-elevated border-accent'
+                            : 'border-border-subtle bg-bg-surface hover:border-border-strong hover:bg-bg-elevated'
                         }`}
                       >
-                        {/* Subtle red spotlight glow */}
+                        {/* Subtle ambient corner tint */}
                         <div
-                          className="pointer-events-none absolute -right-6 -top-6 w-32 h-32 rounded-full blur-2xl opacity-20 group-hover:opacity-35 transition"
+                          className="pointer-events-none absolute -right-6 -top-6 w-32 h-32 rounded-full blur-2xl opacity-15 group-hover:opacity-25 transition-opacity duration-200"
                           style={{ backgroundColor: scene.color || '#cc001e' }}
+                          aria-hidden="true"
                         />
 
                         <div className="relative z-10 flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-3.5">
-                            <div
-                              className="w-14 h-14 rounded-lg flex items-center justify-center text-3xl shadow-inner border border-white/10 bg-[#0e0e0e]"
+                          <button
+                            type="button"
+                            onClick={() => {
+                              ensureHostAudioUnlocked();
+                              sendHostCommand('trigger_scene', { sceneId: scene.id });
+                            }}
+                            className="flex items-center gap-3.5 min-w-0 flex-1 text-left rounded-lg"
+                            aria-label={`Disparar cena ${scene.name}${shortcut ? ` (atalho tecla ${shortcut})` : ''}`}
+                          >
+                            <span
+                              className="w-14 h-14 rounded-lg flex items-center justify-center text-3xl shrink-0 border border-border-default bg-bg-base"
+                              aria-hidden="true"
                             >
                               {scene.emoji}
-                            </div>
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <h3 className="font-sans text-base font-extrabold text-[#f0f4f5]">
+                            </span>
+                            <span className="min-w-0 block">
+                              <span className="flex items-center gap-2">
+                                <span className="font-display text-base font-bold text-ink-primary truncate">
                                   {scene.name}
-                                </h3>
+                                </span>
                                 {isActive && (
-                                  <span
-                                    className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-[#cc001e] text-white shadow-brand-glow-sm"
-                                  >
-                                    No Ar
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent text-white shrink-0">
+                                    No ar
                                   </span>
                                 )}
-                              </div>
-                              <p className="text-xs text-[#cbd5e1] mt-0.5 truncate max-w-[180px]">
+                              </span>
+                              <span className="block text-xs text-ink-secondary mt-0.5 truncate">
                                 {linkedPlaylist
-                                  ? `🎵 ${linkedPlaylist.name}`
+                                  ? linkedPlaylist.name
                                   : 'Sem playlist associada'}
-                              </p>
+                              </span>
                               {linkedAmbient && (
-                                <p className="text-[11px] text-[#cc001e] mt-0.5 truncate max-w-[180px] font-medium">
-                                  🌧️ + {linkedAmbient.title}
-                                </p>
+                                <span className="block text-xs text-accent-text mt-0.5 truncate font-medium">
+                                  Ambiente: {linkedAmbient.title}
+                                </span>
                               )}
-                            </div>
-                          </div>
+                            </span>
+                          </button>
 
-                          <div className="flex flex-col items-end gap-2">
+                          <div className="flex flex-col items-end gap-2 shrink-0">
                             {shortcut && (
                               <span
-                                className="w-7 h-7 rounded-md border border-[#2a2a33] bg-[#0e0e0e] text-xs font-mono font-bold text-[#f0f4f5] flex items-center justify-center shadow-sm"
+                                className="w-7 h-7 rounded-md border border-border-default bg-bg-base text-xs font-mono font-bold text-ink-primary flex items-center justify-center"
                                 title={`Atalho: Tecla ${shortcut}`}
+                                aria-hidden="true"
                               >
                                 {shortcut}
                               </span>
                             )}
 
-                            <div
-                              className="flex items-center gap-1 opacity-100 transition"
-                              onClick={(e) => e.stopPropagation()}
-                            >
+                            <div className="flex items-center gap-1">
                               <button
+                                type="button"
                                 onClick={() => {
                                   setEditingScene(scene);
                                   setSceneModalOpen(true);
                                 }}
-                                className="taste-btn p-1.5 rounded-md bg-[#0e0e0e] text-[#cbd5e1] hover:text-[#f0f4f5] border border-[#2a2a33]"
+                                aria-label={`Editar cena ${scene.name}`}
+                                className="taste-btn p-1.5 rounded-md bg-bg-base text-ink-secondary hover:text-ink-primary border border-border-default"
                                 title="Editar cena"
                               >
-                                <Edit3 className="w-3.5 h-3.5" />
+                                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                               <button
+                                type="button"
                                 onClick={async () => {
                                   if (
                                     window.confirm(`Deseja excluir a cena "${scene.name}"?`)
@@ -1603,10 +1878,11 @@ export const App: React.FC = () => {
                                     await refreshCatalog();
                                   }
                                 }}
-                                className="taste-btn p-1.5 rounded-md bg-[#0e0e0e] text-[#cc001e] hover:bg-[#cc001e]/20 border border-[#2a2a33]"
+                                aria-label={`Excluir cena ${scene.name}`}
+                                className="taste-btn p-1.5 rounded-md bg-bg-base text-accent-text hover:bg-accent/20 border border-border-default"
                                 title="Excluir cena"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                               </button>
                             </div>
                           </div>
@@ -1619,52 +1895,54 @@ export const App: React.FC = () => {
 
               {/* Current Queue Quick View */}
               {roomState && roomState.queue.length > 0 && (
-                <div className="taste-card rounded-md border border-[#2a2a33] bg-[#141417] p-5 space-y-3">
+                <div className="rounded-xl border border-border-default bg-bg-surface p-5 space-y-3">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-[11px] font-bold uppercase tracking-wider text-[#cbd5e1]">
-                      Fila da Playlist Atual ({roomState.queue.length} faixas)
-                    </h3>
+                    <h2 className="text-xs font-bold text-ink-secondary">
+                      Fila da playlist atual ({roomState.queue.length} faixas)
+                    </h2>
                     {activePlaylist && (
                       <button
+                        type="button"
                         onClick={() => {
                           setSelectedPlaylistId(activePlaylist.id);
                           setViewMode('playlist');
                         }}
-                        className="text-xs font-semibold text-[#cc001e] hover:underline"
+                        className="text-xs font-semibold text-accent-text hover:underline"
                       >
-                        Editar ou reordenar playlist →
+                        Editar ou reordenar playlist
                       </button>
                     )}
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-2">
                     {roomState.queue.map((track, i) => {
                       const isCurrent = roomState.currentTrack?.id === track.id;
                       return (
-                        <div
+                        <button
                           key={`${track.id}-${i}`}
+                          type="button"
                           onClick={() => {
-                            setListenerUnlocked(true);
+                            ensureHostAudioUnlocked();
                             sendHostCommand('set_track', { trackId: track.id });
                           }}
-                          className={`taste-card flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 cursor-pointer transition ${
+                          className={`taste-card flex items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5 text-left ${
                             isCurrent
-                              ? 'border-[#cc001e] bg-[#cc001e]/15 text-[#f0f4f5] shadow-brand-glow-sm'
-                              : 'border-[#24242b] bg-[#0e0e0e] hover:border-[#383842] text-[#cbd5e1]'
+                              ? 'border-accent bg-accent/15 text-ink-primary shadow-brand-glow-sm'
+                              : 'border-border-subtle bg-bg-base hover:border-border-strong text-ink-secondary'
                           }`}
                         >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="text-xs font-mono text-[#5a5a66] w-5">
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span className="text-xs font-mono tabular-nums text-ink-muted w-6 shrink-0">
                               {i + 1}.
                             </span>
-                            <span className="text-xs font-semibold truncate text-[#f0f4f5]">
+                            <span className="text-xs font-semibold truncate text-ink-primary">
                               {track.title}
                             </span>
-                          </div>
-                          <span className="text-[9px] font-mono uppercase px-2 py-0.5 rounded-full bg-[#1a1a1f] border border-[#2a2a33] text-[#cbd5e1] shrink-0">
-                            {track.sourceType}
                           </span>
-                        </div>
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-bg-elevated border border-border-default text-ink-secondary shrink-0">
+                            {track.sourceType === 'youtube' ? 'YouTube' : 'MP3'}
+                          </span>
+                        </button>
                       );
                     })}
                   </div>
@@ -1680,8 +1958,8 @@ export const App: React.FC = () => {
                 activeProfileId={activeProfileId}
                 currentTrackId={roomState?.currentTrack?.id || null}
                 onPlayPlaylist={(pl, idx = 0) => {
-                  setListenerUnlocked(true);
-                  sendHostCommand('set_playlist', { playlistId: pl.id });
+                  ensureHostAudioUnlocked();
+                  sendHostCommand('set_playlist', { playlistId: pl.id, startIndex: idx });
                   if (idx > 0 && pl.tracks[idx]) {
                     setTimeout(() => {
                       sendHostCommand('set_track', { trackId: pl.tracks[idx].id });
@@ -1692,23 +1970,21 @@ export const App: React.FC = () => {
                 onSelectPlaylistId={setSelectedPlaylistId}
               />
             ) : (
-              <div className="rounded-md border border-[#2a2a33] bg-[#141417] p-12 text-center space-y-3">
-                <ListMusic className="w-9 h-9 text-[#cc001e] mx-auto" />
-                <h2 className="text-base font-extrabold text-[#f0f4f5]">
+              <div className="rounded-xl border border-border-default bg-bg-surface p-12 text-center space-y-3">
+                <ListMusic className="w-9 h-9 text-accent-text mx-auto" aria-hidden="true" />
+                <h1 className="font-display text-lg font-bold text-ink-primary">
                   Nenhuma playlist no perfil {activeProfile?.name || 'atual'}
-                </h2>
-                <p className="text-xs text-[#cbd5e1] max-w-md mx-auto">
+                </h1>
+                <p className="text-xs text-ink-secondary max-w-md mx-auto">
                   Cada mestre possui suas próprias playlists separadas. Crie sua primeira playlist agora ou importe uma playlist do YouTube na Biblioteca.
                 </p>
                 <button
-                  onClick={() => {
-                    setCreatingPlaylist(true);
-                    setSidebarOpen(true);
-                  }}
-                  className="taste-btn inline-flex items-center gap-2 rounded-lg bg-[#cc001e] hover:bg-[#e00022] px-5 py-2.5 text-xs font-bold text-white shadow-brand-glow-sm"
+                  type="button"
+                  onClick={() => setCreatingPlaylist(true)}
+                  className="taste-btn inline-flex items-center gap-2 rounded-lg bg-accent hover:bg-accent-hover px-5 py-2.5 text-xs font-bold text-white shadow-brand-glow-sm"
                 >
-                  <Plus className="w-4 h-4" />
-                  Criar Primeira Playlist
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  Criar primeira playlist
                 </button>
               </div>
             )
@@ -1720,25 +1996,40 @@ export const App: React.FC = () => {
               activeProfileId={activeProfileId}
               activeProfileName={activeProfile?.name}
               maxUploadMb={maxUploadMb}
+              storageProvider={healthInfo?.storageProvider}
+              ephemeralStorage={healthInfo?.ephemeralStorage}
               currentTrackId={roomState?.currentTrack?.id || null}
               onPlayTrack={(track) => {
-                setListenerUnlocked(true);
+                ensureHostAudioUnlocked();
                 sendHostCommand('set_track', { trackId: track.id });
               }}
               onRefreshData={refreshCatalog}
             />
           ) : (
-            /* ==================== LIVE LISTENER MODE (/sala/:code) ==================== */
-            <div className="max-w-xl mx-auto py-6 space-y-6">
-              {/* Room Switcher Card */}
-              <div className="taste-card rounded-md border border-[#2a2a33] bg-[#141417] p-5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shadow-card-elevated">
-                <div>
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-[#cc001e] font-bold">
-                    Sincronização em Tempo Real
-                  </span>
-                  <h2 className="font-sans text-xl font-extrabold text-[#f0f4f5]">
+            /* ==================== ATMOSPHERIC DARK LISTENER VIEW (/sala/:code) ==================== */
+            <div className="max-w-2xl mx-auto py-8 space-y-6">
+              {/* Top Room Switcher & Live Presence Strip */}
+              <div className="rounded-xl border border-border-default bg-bg-surface p-5 flex items-center justify-between gap-4 shadow-card-elevated">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium border ${
+                        hostOnline
+                          ? 'border-status-ok/35 bg-status-ok/10 text-emerald-300'
+                          : 'border-border-default bg-bg-elevated text-ink-secondary'
+                      }`}
+                    >
+                      <Radio className="w-3 h-3" aria-hidden="true" />
+                      {hostOnline ? 'Anfitrião online' : 'Anfitrião ausente'}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-mono tabular-nums border border-border-default bg-bg-base text-ink-secondary">
+                      <Users className="w-3 h-3 text-accent-text" aria-hidden="true" />
+                      {listenerCount} {listenerCount === 1 ? 'ouvinte' : 'ouvintes'}
+                    </span>
+                  </div>
+                  <h1 className="font-display text-2xl font-bold text-ink-primary tracking-tight truncate">
                     {roomState?.name || `Sala ${roomCode}`}
-                  </h2>
+                  </h1>
                 </div>
 
                 <form
@@ -1750,120 +2041,147 @@ export const App: React.FC = () => {
                       window.history.pushState({}, '', `/sala/${nextCode}`);
                     }
                   }}
-                  className="flex items-center gap-2"
+                  className="flex items-center gap-2 shrink-0"
                 >
                   <input
                     type="text"
+                    aria-label="Código da sala"
                     value={joinCodeInput}
                     onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
-                    placeholder="Código (ex: AB12CD)"
+                    placeholder="Código"
                     maxLength={10}
-                    className="w-32 rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-3.5 py-1.5 text-xs font-mono uppercase text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none"
+                    className="w-28 rounded-lg border border-border-default bg-bg-base px-3 py-2 text-xs font-mono uppercase text-ink-primary placeholder-ink-muted focus:border-accent"
                   />
                   <button
                     type="submit"
-                    className="taste-btn rounded-lg bg-[#23232a] hover:bg-[#cc001e] hover:text-white px-3.5 py-1.5 text-xs font-bold text-[#f0f4f5]"
+                    className="taste-btn rounded-lg bg-bg-hover hover:bg-accent hover:text-white px-3.5 py-2 text-xs font-semibold text-ink-primary"
                   >
-                    Trocar Sala
+                    Trocar sala
                   </button>
                 </form>
               </div>
 
-              {/* Three-Card Visual Hierarchy inspired by Reference Image */}
-              {!listenerUnlocked ? (
-                /* Card 1: Red #cc001e "Aa" unlock card */
-                <div className="rounded-md border border-[#cc001e]/60 bg-[#cc001e] p-8 text-white space-y-6 shadow-brand-glow text-center">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-mono uppercase tracking-widest text-white/80">
-                      Hex #cc001e
-                    </span>
-                    <span className="text-3xl font-black">Aa</span>
-                  </div>
-                  <div className="space-y-2">
-                    <h3 className="font-sans text-2xl font-black tracking-tight">
-                      Pronto para entrar na sessão?
-                    </h3>
-                    <p className="text-xs text-white/90 max-w-sm mx-auto leading-relaxed">
-                      Clique no botão para desbloquear o áudio do navegador e escutar todas as cenas e músicas em perfeita sincronia com o anfitrião.
-                    </p>
-                  </div>
-                  <button
-                    onClick={handleUnlockListenerAudio}
-                    className="taste-btn inline-flex items-center gap-3 rounded-lg bg-[#f0f4f5] hover:bg-white text-[#0e0e0e] font-extrabold px-8 py-3.5 text-sm shadow-xl transition transform hover:scale-105"
-                  >
-                    <Radio className="w-4 h-4 text-[#cc001e]" />
-                    <span>Entrar e Ouvir</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {/* Card 2: Dark #0e0e0e "Ff" current playback card */}
-                  <div className="rounded-md border border-[#2a2a33] bg-[#0e0e0e] p-7 space-y-4 shadow-card-elevated">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-mono uppercase tracking-widest text-[#cc001e] font-bold">
-                        Hex #0e0e0e
-                      </span>
-                      <span className="text-3xl font-black text-[#cc001e]">Ff</span>
-                    </div>
+              {/* Atmospheric Main Stage */}
+              <section
+                aria-label="Reprodução sincronizada da sala"
+                className="relative rounded-2xl border border-border-default bg-bg-surface p-8 shadow-card-elevated overflow-hidden space-y-7"
+              >
+                {/* Restrained atmospheric glow tinted by the active scene */}
+                <div
+                  className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-[480px] h-56 rounded-full blur-3xl opacity-20"
+                  style={{
+                    background: `radial-gradient(circle, ${sceneAccentColor} 0%, transparent 72%)`,
+                  }}
+                  aria-hidden="true"
+                />
 
+                {!listenerUnlocked ? (
+                  /* Unlock Gate (also re-shown on NotAllowedError) */
+                  <div className="relative z-10 text-center space-y-6 py-4">
                     {activeScene && (
-                      <div
-                        className="inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-xs font-bold border border-[#cc001e]/40 bg-[#cc001e]/15 text-[#f0f4f5]"
-                      >
-                        <span className="text-sm">{activeScene.emoji}</span>
-                        <span>Cena Ativa: {activeScene.name}</span>
+                      <div className="inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-xs font-semibold border border-border-strong bg-bg-base/80 text-ink-primary">
+                        <span aria-hidden="true">{activeScene.emoji}</span>
+                        <span>Cena em andamento: {activeScene.name}</span>
                       </div>
                     )}
 
-                    <div>
-                      <p className="text-[10px] uppercase font-mono tracking-widest text-[#cbd5e1]">
-                        {roomState?.isPlaying ? '● Tocando no Momento' : '■ Em Pausa'}
+                    <div className="space-y-2.5 max-w-md mx-auto">
+                      <h2 className="font-display text-3xl font-bold tracking-tight text-ink-primary">
+                        {autoplayBlocked
+                          ? 'Clique para ativar o som'
+                          : 'Pronto para entrar na sessão?'}
+                      </h2>
+                      <p className="text-sm text-ink-secondary leading-relaxed">
+                        {autoplayBlocked
+                          ? 'O navegador pausou o áudio automático desta aba. Clique abaixo para retomar a trilha sincronizada com o mestre.'
+                          : 'Libere o áudio do navegador para escutar as trilhas, cenas e camadas de ambiente em sincronia ao vivo com a mesa.'}
                       </p>
-                      <h3 className="font-sans text-xl font-extrabold text-[#f0f4f5] mt-1">
-                        {roomState?.currentTrack?.title || 'Aguardando o anfitrião disparar uma cena...'}
-                      </h3>
-                      {roomState?.ambientIsPlaying && roomState?.ambientTrack && (
-                        <p className="text-xs text-[#cc001e] mt-1.5 font-medium flex items-center gap-1.5">
-                          <CloudRain className="w-3.5 h-3.5" />
-                          <span>Camada Ambiente: {roomState.ambientTrack.title}</span>
+                      {roomState?.currentTrack && (
+                        <p className="text-xs text-ink-muted pt-1">
+                          Na mesa agora: <strong className="text-ink-primary">{roomState.currentTrack.title}</strong>
                         </p>
                       )}
                     </div>
-                  </div>
 
-                  {/* Card 3: Light #f0f4f5 "Xx" volume controls & telemetry */}
-                  <div className="rounded-md border border-white/20 bg-[#f0f4f5] text-[#0e0e0e] p-7 space-y-4 shadow-xl">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-mono uppercase tracking-widest text-[#0e0e0e]/70 font-bold">
-                        Hex #f0f4f5
+                    <button
+                      type="button"
+                      onClick={handleUnlockListenerAudio}
+                      className="taste-btn inline-flex items-center gap-2.5 rounded-xl bg-accent hover:bg-accent-hover text-white font-bold px-8 py-3.5 text-sm shadow-brand-glow"
+                    >
+                      <Volume2 className="w-4 h-4" aria-hidden="true" />
+                      <span>
+                        {autoplayBlocked ? 'Clique para ativar o som' : 'Entrar e ouvir'}
                       </span>
-                      <span className="text-3xl font-black text-[#0e0e0e]">Xx</span>
+                    </button>
+                  </div>
+                ) : (
+                  /* Unlocked Atmospheric Listening View */
+                  <div className="relative z-10 space-y-6">
+                    {/* Active Scene & Playback State */}
+                    <div className="flex items-center justify-between gap-4">
+                      {activeScene ? (
+                        <div className="inline-flex items-center gap-2 rounded-full px-3.5 py-1 text-xs font-semibold border border-accent/40 bg-accent/15 text-ink-primary">
+                          <span aria-hidden="true">{activeScene.emoji}</span>
+                          <span>Cena ativa: {activeScene.name}</span>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-ink-secondary">
+                          Sem cena selecionada
+                        </span>
+                      )}
+
+                      <span className="text-xs font-mono text-ink-secondary">
+                        {roomState?.isPlaying ? 'Tocando agora' : 'Em pausa'}
+                      </span>
                     </div>
 
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between text-xs font-bold text-[#0e0e0e]">
-                        <span>Seu Volume de Ouvinte</span>
-                        <span className="font-mono">
-                          {localMuted ? 'MUDO' : `${Math.round(localVolume * 100)}%`}
+                    {/* Track Title & Ambient Layer */}
+                    <div className="space-y-2.5">
+                      <h2 className="font-display text-3xl font-bold tracking-tight text-ink-primary leading-tight break-words">
+                        {roomState?.currentTrack?.title ||
+                          'Aguardando o anfitrião disparar uma cena...'}
+                      </h2>
+
+                      {roomState?.ambientIsPlaying && roomState?.ambientTrack && (
+                        <div className="inline-flex items-center gap-2 text-xs text-accent-text font-medium">
+                          <CloudRain className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>Camada ambiente: {roomState.ambientTrack.title}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Single Unified Listener Volume Control */}
+                    <div className="rounded-xl border border-border-subtle bg-bg-base p-5 space-y-3">
+                      <div className="flex items-center justify-between text-xs font-semibold">
+                        <label htmlFor="listener-volume-slider" className="text-ink-primary">
+                          Seu volume de ouvinte
+                        </label>
+                        <span className="font-mono tabular-nums text-ink-secondary">
+                          {localMuted ? 'Mudo' : `${Math.round(localVolume * 100)}%`}
                         </span>
                       </div>
+
                       <div className="flex items-center gap-3">
                         <button
+                          type="button"
                           onClick={() => setLocalMuted(!localMuted)}
-                          className={`taste-btn p-2 rounded-md border transition ${
+                          aria-pressed={localMuted}
+                          aria-label={localMuted ? 'Ativar som' : 'Silenciar som'}
+                          className={`taste-btn p-2.5 rounded-lg border ${
                             localMuted
-                              ? 'border-[#cc001e] bg-[#cc001e] text-white'
-                              : 'border-[#0e0e0e]/20 bg-white text-[#0e0e0e]'
+                              ? 'border-accent bg-accent text-white'
+                              : 'border-border-default bg-bg-surface text-ink-primary hover:bg-bg-hover'
                           }`}
                           title={localMuted ? 'Desmutar' : 'Silenciar'}
                         >
                           {localMuted ? (
-                            <VolumeX className="w-4 h-4" />
+                            <VolumeX className="w-4 h-4" aria-hidden="true" />
                           ) : (
-                            <Volume2 className="w-4 h-4" />
+                            <Volume2 className="w-4 h-4" aria-hidden="true" />
                           )}
                         </button>
                         <input
+                          id="listener-volume-slider"
                           type="range"
                           min={0}
                           max={1}
@@ -1873,224 +2191,49 @@ export const App: React.FC = () => {
                             setLocalMuted(false);
                             setLocalVolume(parseFloat(e.target.value));
                           }}
-                          className="flex-1 accent-[#cc001e] cursor-pointer"
+                          className="flex-1 cursor-pointer"
                         />
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between text-[11px] font-mono text-[#0e0e0e]/60 pt-2 border-t border-[#0e0e0e]/10">
-                      <span>Latência: {Math.round(oneWayLatencySec * 1000)}ms</span>
-                      <span>Sincronia Automática</span>
+                    {/* Subtle Sync Telemetry */}
+                    <div className="flex items-center justify-between text-xs font-mono tabular-nums text-ink-muted pt-1 border-t border-border-subtle">
+                      <span>Latência estimada: {Math.round(oneWayLatencySec * 1000)} ms</span>
+                      <span>Sincronização automática ativa</span>
                     </div>
                   </div>
-                </div>
-              )}
-
-              {/* Footer Signature */}
-              <div className="flex items-center justify-between text-[10px] font-mono text-[#5a5a66] px-2">
-                <span>Design & I.A</span>
-                <span>Design Edge Unlocked!</span>
-              </div>
+                )}
+              </section>
             </div>
           )}
         </main>
       </div>
 
-      {/* Fixed Bottom Player Bar */}
-      <footer className="fixed bottom-0 inset-x-0 z-40 border-t border-[#24242b] bg-[#0e0e0e]/95 backdrop-blur-lg px-4 lg:px-6 py-3 shadow-2xl">
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-3">
-          {/* Left: Current Track */}
-          <div className="flex items-center gap-3 min-w-0 w-full md:w-1/3">
-            <YouTubeEmbedPlayer
-              ref={ytPlayerRef}
-              active={roomState?.currentTrack?.sourceType === 'youtube'}
-              onEnded={() => {
-                if (isHost) sendHostCommand('next', { positionSec: 0 });
-              }}
-              onDurationChange={(d) => setDisplayDurationSec(d)}
-              onTimeUpdate={(cur) => setDisplayPositionSec(cur)}
-            />
-
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                {activeScene && (
-                  <span
-                    className="text-[11px] px-2.5 py-0.5 rounded-full font-bold shrink-0 bg-[#cc001e]/20 border border-[#cc001e]/30 text-white"
-                  >
-                    {activeScene.emoji} {activeScene.name}
-                  </span>
-                )}
-                <p className="text-xs sm:text-sm font-bold text-[#f0f4f5] truncate">
-                  {roomState?.currentTrack?.title || 'Nenhuma faixa selecionada'}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 text-[10px] text-[#cbd5e1] mt-0.5">
-                <span>
-                  {roomState?.currentTrack
-                    ? roomState.currentTrack.sourceType === 'youtube'
-                      ? 'YouTube IFrame Sincronizado'
-                      : 'Audio Deck Range (MP3)'
-                    : 'Selecione uma Cena para tocar'}
-                </span>
-                {roomState?.ambientIsPlaying && roomState?.ambientTrack && (
-                  <span className="text-[#cc001e] truncate font-medium">
-                    • 🌧️ {roomState.ambientTrack.title}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Center: Transport Controls & Seek Bar */}
-          <div className="flex flex-col items-center w-full md:w-2/5 space-y-1.5">
-            {isHost ? (
-              <div className="flex items-center gap-3">
-                <button
-                  onClick={() => sendHostCommand('set_shuffle')}
-                  className={`taste-btn p-1.5 rounded-md transition ${
-                    roomState?.shuffle
-                      ? 'text-white bg-[#cc001e] shadow-brand-glow-sm'
-                      : 'text-[#f0f4f5] bg-[#1a1a1f] hover:bg-[#25252d]'
-                  }`}
-                  title="Embaralhar"
-                >
-                  <Shuffle className="w-4 h-4" />
-                </button>
-
-                <button
-                  onClick={() => {
-                    setListenerUnlocked(true);
-                    sendHostCommand('prev');
-                  }}
-                  className="taste-btn p-1.5 rounded-md text-[#f0f4f5] hover:text-white bg-[#1a1a1f] hover:bg-[#25252d] transition"
-                  title="Anterior"
-                >
-                  <SkipBack className="w-4 h-4" />
-                </button>
-
-                <AnimatedPlayButton
-                  isPlaying={Boolean(roomState?.isPlaying)}
-                  onToggle={() => {
-                    setListenerUnlocked(true);
-                    if (roomState?.isPlaying) {
-                      sendHostCommand('pause', { positionSec: displayPositionSec });
-                    } else {
-                      sendHostCommand('play', { positionSec: displayPositionSec });
-                    }
-                  }}
-                  title={roomState?.isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)'}
-                />
-
-                <button
-                  onClick={() => {
-                    setListenerUnlocked(true);
-                    sendHostCommand('next');
-                  }}
-                  className="taste-btn p-1.5 rounded-md text-[#f0f4f5] hover:text-white bg-[#1a1a1f] hover:bg-[#25252d] transition"
-                  title="Próxima faixa"
-                >
-                  <SkipForward className="w-4 h-4" />
-                </button>
-
-                <button
-                  onClick={() => {
-                    const order: RepeatMode[] = ['playlist', 'track', 'none'];
-                    const nextMode =
-                      order[(order.indexOf(roomState?.repeatMode || 'playlist') + 1) % order.length];
-                    sendHostCommand('set_repeat', { repeatMode: nextMode });
-                  }}
-                  className={`taste-btn p-1.5 rounded-md transition ${
-                    roomState?.repeatMode && roomState.repeatMode !== 'none'
-                      ? 'text-white bg-[#cc001e] shadow-brand-glow-sm'
-                      : 'text-[#f0f4f5] bg-[#1a1a1f] hover:bg-[#25252d]'
-                  }`}
-                  title={`Repetir: ${
-                    roomState?.repeatMode === 'track'
-                      ? 'Faixa'
-                      : roomState?.repeatMode === 'playlist'
-                      ? 'Playlist'
-                      : 'Desativado'
-                  }`}
-                >
-                  {roomState?.repeatMode === 'track' ? (
-                    <Repeat1 className="w-4 h-4" />
-                  ) : (
-                    <Repeat className="w-4 h-4" />
-                  )}
-                </button>
-              </div>
-            ) : (
-              <div className="text-xs text-[#cc001e] font-bold flex items-center gap-1.5">
-                <Radio className="w-3.5 h-3.5 animate-pulse" />
-                <span>Sincronia ao vivo com o Anfitrião</span>
-              </div>
-            )}
-
-            {/* Progress Bar */}
-            <div className="w-full flex items-center gap-2.5 text-[11px] font-mono text-[#cbd5e1]">
-              <span className="w-9 text-right text-[#f0f4f5]">{formatTime(displayPositionSec)}</span>
-              <input
-                type="range"
-                min={0}
-                max={Math.max(displayDurationSec, 1)}
-                step={0.5}
-                disabled={!isHost || !roomState?.currentTrack}
-                value={Math.min(displayPositionSec, Math.max(displayDurationSec, 1))}
-                onChange={(e) => {
-                  const target = parseFloat(e.target.value);
-                  setDisplayPositionSec(target);
-                  sendHostCommand('seek', { positionSec: target });
-                }}
-                className="flex-1 accent-[#cc001e] cursor-pointer disabled:cursor-default h-1.5 rounded-lg"
-              />
-              <span className="w-9">{formatTime(displayDurationSec)}</span>
-            </div>
-          </div>
-
-          {/* Right: Master / Local Volume Controls */}
-          <div className="hidden md:flex items-center justify-end gap-3 w-1/4">
-            <button
-              onClick={() => setLocalMuted(!localMuted)}
-              className="taste-btn p-2 rounded-md text-[#f0f4f5] hover:text-white bg-[#1a1a1f] hover:bg-[#25252d]"
-              title={localMuted ? 'Desmutar' : 'Mudo'}
-            >
-              {localMuted ? (
-                <VolumeX className="w-4 h-4 text-[#cc001e]" />
-              ) : (
-                <Volume2 className="w-4 h-4" />
-              )}
-            </button>
-            <div className="w-28 flex flex-col">
-              <span className="text-[10px] font-medium text-[#cbd5e1]">
-                {isHost ? 'Volume da Sala' : 'Seu Volume'}
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={
-                  localMuted
-                    ? 0
-                    : isHost
-                    ? roomState?.volume ?? 0.85
-                    : localVolume
-                }
-                onChange={(e) => {
-                  const v = parseFloat(e.target.value);
-                  setLocalMuted(false);
-                  if (isHost) {
-                    sendHostCommand('set_volume', { volume: v });
-                  } else {
-                    setLocalVolume(v);
-                  }
-                }}
-                className="w-full accent-[#cc001e] cursor-pointer"
-              />
-            </div>
-          </div>
-        </div>
-      </footer>
+      {/* Isolated Bottom Player Bar (kills 2Hz re-renders of App!) */}
+      <PlayerBar
+        roomState={roomState}
+        activeScene={activeScene}
+        isHost={isHost}
+        listenerUnlocked={listenerUnlocked}
+        showVolumeControl={!isListenerView}
+        localVolume={localVolume}
+        localMuted={localMuted}
+        onToggleMute={() => setLocalMuted((m) => !m)}
+        onLocalVolumeChange={(v) => {
+          setLocalMuted(false);
+          setLocalVolume(v);
+        }}
+        deckARef={deckARef}
+        deckBRef={deckBRef}
+        activeDeckRef={activeDeckRef}
+        ytPlayerRef={ytPlayerRef}
+        autoAdvanceLockRef={autoAdvanceLockRef}
+        getExpectedPositionSec={getExpectedPositionSec}
+        onHostCommand={sendHostCommand}
+        onEnsureUnlocked={ensureHostAudioUnlocked}
+        onReportPositionRef={currentPositionGetterRef}
+        ytDurationSec={ytDurationSec}
+      />
 
       {/* Scene Create/Edit Modal */}
       <SceneModal
@@ -2121,66 +2264,83 @@ export const App: React.FC = () => {
 
       {/* Host Authentication Modal (Universal Password -> Master Profile Selection) */}
       {authModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-          <div className="w-full max-w-md rounded-md border border-[#2a2a33] bg-[#141417] p-6 space-y-4 shadow-2xl animate-in fade-in zoom-in-95">
-            <div className="flex items-center justify-between border-b border-[#24242b] pb-3">
-              <h3 className="font-sans text-base font-extrabold text-[#f0f4f5] flex items-center gap-2">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeAuthModal();
+          }}
+        >
+          <div
+            ref={authDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={authTitleId}
+            tabIndex={-1}
+            className="w-full max-w-md rounded-xl border border-border-default bg-bg-surface p-6 space-y-4 shadow-card-elevated"
+          >
+            <div className="flex items-center justify-between border-b border-border-subtle pb-3">
+              <h2
+                id={authTitleId}
+                className="font-display text-base font-bold text-ink-primary flex items-center gap-2"
+              >
                 {authStep === 'password' ? (
                   <>
-                    <Lock className="w-4 h-4 text-[#cc001e]" />
+                    <Lock className="w-4 h-4 text-accent-text" aria-hidden="true" />
                     Autenticação do Mestre
                   </>
                 ) : (
                   <>
-                    <UserCog className="w-4 h-4 text-[#cc001e]" />
+                    <UserCog className="w-4 h-4 text-accent-text" aria-hidden="true" />
                     Selecione seu Perfil de Mestre
                   </>
                 )}
-              </h3>
+              </h2>
               <button
-                onClick={() => {
-                  setAuthModalOpen(false);
-                  setAuthStep('password');
-                  setAuthError(null);
-                }}
-                className="taste-btn p-1.5 rounded-md text-[#cbd5e1] hover:text-[#f0f4f5] hover:bg-[#23232a]"
+                type="button"
+                onClick={closeAuthModal}
+                aria-label="Fechar modal de autenticação"
+                className="taste-btn p-1.5 rounded-md text-ink-secondary hover:text-ink-primary hover:bg-bg-hover"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
             {authError && (
-              <div className="rounded-lg border border-[#cc001e]/40 bg-[#cc001e]/10 px-4 py-2.5 text-xs text-[#f0f4f5]">
+              <div
+                role="alert"
+                className="rounded-lg border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs text-ink-primary"
+              >
                 {authError}
               </div>
             )}
 
             {authStep === 'password' ? (
               <>
-                <p className="text-xs text-[#cbd5e1] leading-relaxed">
+                <p className="text-xs text-ink-secondary leading-relaxed">
                   Informe a senha universal de mestre para liberar o painel de controle e escolher o seu perfil de playlists.
                 </p>
 
                 <form onSubmit={handleHostLogin} className="space-y-4">
                   <input
                     type="password"
+                    aria-label="Senha universal de mestre"
                     value={passwordInput}
                     onChange={(e) => setPasswordInput(e.target.value)}
                     placeholder="Senha universal de mestre"
-                    className="w-full rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-4 py-2.5 text-sm text-[#f0f4f5] placeholder-[#4f5660] focus:border-[#cc001e] focus:outline-none"
+                    className="w-full rounded-lg border border-border-default bg-bg-base px-4 py-2.5 text-sm text-ink-primary placeholder-ink-muted focus:border-accent"
                     autoFocus
                   />
                   <div className="flex justify-end gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => setAuthModalOpen(false)}
-                      className="taste-btn rounded-lg border border-[#2a2a33] bg-[#1a1a1f] px-4 py-2 text-xs font-semibold text-[#cbd5e1] hover:text-[#f0f4f5]"
+                      onClick={closeAuthModal}
+                      className="taste-btn rounded-lg border border-border-default bg-bg-elevated px-4 py-2 text-xs font-semibold text-ink-secondary hover:text-ink-primary"
                     >
                       Cancelar
                     </button>
                     <button
                       type="submit"
-                      className="taste-btn rounded-lg bg-[#cc001e] hover:bg-[#e00022] px-5 py-2 text-xs font-bold text-white shadow-brand-glow-sm"
+                      className="taste-btn rounded-lg bg-accent hover:bg-accent-hover px-5 py-2 text-xs font-bold text-white shadow-brand-glow-sm"
                     >
                       Continuar
                     </button>
@@ -2189,7 +2349,7 @@ export const App: React.FC = () => {
               </>
             ) : (
               <div className="space-y-4">
-                <p className="text-xs text-[#cbd5e1] leading-relaxed">
+                <p className="text-xs text-ink-secondary leading-relaxed">
                   Senha confirmada! Escolha qual perfil de mestre você vai usar nesta sessão (cada perfil mantém suas playlists e cenas separadas):
                 </p>
 
@@ -2201,33 +2361,34 @@ export const App: React.FC = () => {
                         key={profile.id}
                         type="button"
                         onClick={() => handleCompleteHostProfileSelection(profile.id)}
-                        className={`taste-card w-full text-left rounded-lg border px-3.5 py-2.5 transition flex items-center justify-between gap-3 ${
+                        className={`taste-card w-full text-left rounded-lg border px-3.5 py-2.5 flex items-center justify-between gap-3 ${
                           isLastUsed
-                            ? 'border-[#cc001e] bg-[#cc001e]/15'
-                            : 'border-[#24242b] bg-[#0e0e0e] hover:border-[#cc001e]/60 hover:bg-[#19191e]'
+                            ? 'border-accent bg-accent/15'
+                            : 'border-border-subtle bg-bg-base hover:border-accent/60 hover:bg-bg-elevated'
                         }`}
                       >
-                        <div className="flex items-center gap-3 min-w-0">
+                        <span className="flex items-center gap-3 min-w-0">
                           <span
                             className="w-9 h-9 rounded-md flex items-center justify-center text-lg border shrink-0"
                             style={{
                               backgroundColor: `${profile.color || '#cc001e'}18`,
                               borderColor: `${profile.color || '#cc001e'}55`,
                             }}
+                            aria-hidden="true"
                           >
                             {profile.avatar}
                           </span>
-                          <div className="min-w-0">
-                            <p className="text-xs font-extrabold text-[#f0f4f5] truncate">
+                          <span className="min-w-0 block">
+                            <span className="block text-xs font-bold text-ink-primary truncate">
                               {profile.name}
-                            </p>
-                            <p className="text-[10px] font-mono text-[#cbd5e1]">
-                              {profile.playlistCount ?? 0} playlists • {profile.sceneCount ?? 0} cenas
-                            </p>
-                          </div>
-                        </div>
-                        <span className="text-[11px] font-bold text-[#cc001e] shrink-0">
-                          Entrar →
+                            </span>
+                            <span className="block text-[11px] font-mono tabular-nums text-ink-secondary">
+                              {profile.playlistCount ?? 0} playlists · {profile.sceneCount ?? 0} cenas
+                            </span>
+                          </span>
+                        </span>
+                        <span className="text-xs font-semibold text-accent-text shrink-0">
+                          Entrar
                         </span>
                       </button>
                     );
@@ -2237,16 +2398,17 @@ export const App: React.FC = () => {
                 {/* Quick create new profile right inside login */}
                 <form
                   onSubmit={handleQuickCreateProfile}
-                  className="pt-3 border-t border-[#24242b] space-y-2.5"
+                  className="pt-3 border-t border-border-subtle space-y-2.5"
                 >
-                  <span className="block text-[10px] font-bold uppercase tracking-wider text-[#cbd5e1]">
+                  <span className="block text-xs font-semibold text-ink-secondary">
                     Ou criar novo perfil de mestre:
                   </span>
                   <div className="flex items-center gap-2">
                     <select
+                      aria-label="Ícone do novo perfil"
                       value={quickProfileAvatar}
                       onChange={(e) => setQuickProfileAvatar(e.target.value)}
-                      className="rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-2 py-2 text-base focus:border-[#cc001e] focus:outline-none"
+                      className="rounded-lg border border-border-default bg-bg-base px-2 py-2 text-base focus:border-accent"
                       title="Ícone do perfil"
                     >
                       {['🧙', '👑', '🐉', '⚔️', '🎲', '🦇', '🕯️', '🔮'].map((em) => (
@@ -2257,15 +2419,16 @@ export const App: React.FC = () => {
                     </select>
                     <input
                       type="text"
+                      aria-label="Nome do novo perfil de mestre"
                       value={quickProfileName}
                       onChange={(e) => setQuickProfileName(e.target.value)}
                       placeholder="Nome do novo mestre..."
-                      className="flex-1 rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-3 py-2 text-xs text-[#f0f4f5] placeholder-[#4f5660] focus:border-[#cc001e] focus:outline-none"
+                      className="flex-1 rounded-lg border border-border-default bg-bg-base px-3 py-2 text-xs text-ink-primary placeholder-ink-muted focus:border-accent"
                     />
                     <button
                       type="submit"
                       disabled={!quickProfileName.trim() || creatingQuickProfile}
-                      className="taste-btn rounded-lg bg-[#cc001e] hover:bg-[#e00022] px-3.5 py-2 text-xs font-bold text-white disabled:opacity-40"
+                      className="taste-btn rounded-lg bg-accent hover:bg-accent-hover px-3.5 py-2 text-xs font-bold text-white disabled:opacity-40"
                     >
                       {creatingQuickProfile ? '...' : 'Criar'}
                     </button>

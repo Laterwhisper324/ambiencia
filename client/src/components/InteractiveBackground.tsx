@@ -1,50 +1,87 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 
 export const InteractiveBackground: React.FC = () => {
-  const [coords, setCoords] = useState<{ x: number; y: number }>({ x: -1000, y: -1000 });
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    let animationFrameId: number;
+    const el = containerRef.current;
+    if (!el || typeof window === 'undefined' || !window.matchMedia) return;
 
-    const handleMouseMove = (e: MouseEvent) => {
-      cancelAnimationFrame(animationFrameId);
-      animationFrameId = requestAnimationFrame(() => {
-        setCoords({ x: e.clientX, y: e.clientY });
-      });
+    const pointerFineMq = window.matchMedia('(pointer: fine)');
+    const reducedMotionMq = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    let rafId: number | null = null;
+    let latestX = -1000;
+    let latestY = -1000;
+    let active = false;
+
+    const flushCoords = () => {
+      rafId = null;
+      el.style.setProperty('--pointer-x', `${latestX}px`);
+      el.style.setProperty('--pointer-y', `${latestY}px`);
     };
 
-    window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    const handlePointerMove = (e: PointerEvent) => {
+      latestX = e.clientX;
+      latestY = e.clientY;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushCoords);
+      }
+    };
+
+    const handlePointerLeave = () => {
+      latestX = -1000;
+      latestY = -1000;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushCoords);
+      }
+    };
+
+    const syncListener = () => {
+      const shouldEnable = pointerFineMq.matches && !reducedMotionMq.matches;
+      if (shouldEnable && !active) {
+        active = true;
+        window.addEventListener('pointermove', handlePointerMove, { passive: true });
+        window.addEventListener('pointerleave', handlePointerLeave, { passive: true });
+      } else if (!shouldEnable && active) {
+        active = false;
+        window.removeEventListener('pointermove', handlePointerMove);
+        window.removeEventListener('pointerleave', handlePointerLeave);
+        if (rafId !== null) {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+        el.style.setProperty('--pointer-x', '-1000px');
+        el.style.setProperty('--pointer-y', '-1000px');
+      }
+    };
+
+    syncListener();
+    pointerFineMq.addEventListener('change', syncListener);
+    reducedMotionMq.addEventListener('change', syncListener);
+
     return () => {
-      window.removeEventListener('mousemove', handleMouseMove);
-      cancelAnimationFrame(animationFrameId);
+      pointerFineMq.removeEventListener('change', syncListener);
+      reducedMotionMq.removeEventListener('change', syncListener);
+      if (active) {
+        window.removeEventListener('pointermove', handlePointerMove);
+        window.removeEventListener('pointerleave', handlePointerLeave);
+      }
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
     };
   }, []);
 
   return (
     <div
-      className="fixed inset-0 pointer-events-none -z-10 overflow-hidden select-none"
+      ref={containerRef}
+      className="fixed inset-0 pointer-events-none z-0 overflow-hidden"
       aria-hidden="true"
-      style={{ zIndex: 0 }}
     >
-      {/* Base Escannord Hard-Rabbit-4 Dark Dotted Pattern */}
       <div className="absolute inset-0 escannord-dots-base" />
-
-      {/* Reactive Red Proximity Overlay (fades opacity outward from mouse center) */}
-      <div
-        className="absolute inset-0 escannord-dots-glow"
-        style={{
-          WebkitMaskImage: `radial-gradient(circle 260px at ${coords.x}px ${coords.y}px, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.75) 35%, rgba(0, 0, 0, 0.25) 70%, rgba(0, 0, 0, 0) 100%)`,
-          maskImage: `radial-gradient(circle 260px at ${coords.x}px ${coords.y}px, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.75) 35%, rgba(0, 0, 0, 0.25) 70%, rgba(0, 0, 0, 0) 100%)`,
-        }}
-      />
-
-      {/* Soft crimson ambient lighting follower */}
-      <div
-        className="absolute inset-0"
-        style={{
-          background: `radial-gradient(circle 320px at ${coords.x}px ${coords.y}px, rgba(204, 0, 30, 0.08), transparent 75%)`,
-        }}
-      />
+      <div className="absolute inset-0 escannord-dots-glow" />
+      <div className="absolute inset-0 escannord-ambient-glow" />
     </div>
   );
 };

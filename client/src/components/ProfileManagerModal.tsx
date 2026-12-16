@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import { X, Plus, Edit3, Trash2, Check, UserCog, ListMusic, Sparkles } from 'lucide-react';
 import type { MasterProfile } from '../types';
 import { api } from '../services/api';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 
 interface Props {
   open: boolean;
@@ -36,6 +37,9 @@ export const ProfileManagerModal: React.FC<Props> = ({
   onProfilesChanged,
   onClose,
 }) => {
+  const titleId = useId();
+  const dialogRef = useDialogAccessibility(open, onClose);
+
   const [formMode, setFormMode] = useState<'none' | 'create' | 'edit'>('none');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -134,34 +138,54 @@ export const ProfileManagerModal: React.FC<Props> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-      <div className="w-full max-w-2xl rounded-md border border-[#2a2a33] bg-[#141417] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="w-full max-w-2xl rounded-xl border border-border-default bg-bg-surface shadow-card-elevated overflow-hidden"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#24242b] px-6 py-4 bg-[#101013]">
+        <div className="flex items-center justify-between border-b border-border-subtle px-6 py-4 bg-bg-inset">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-md bg-[#cc001e]/15 border border-[#cc001e]/30 flex items-center justify-center text-[#cc001e]">
-              <UserCog className="w-4 h-4" />
+            <div className="w-9 h-9 rounded-lg bg-accent/15 border border-accent/30 flex items-center justify-center text-accent-text">
+              <UserCog className="w-4 h-4" aria-hidden="true" />
             </div>
             <div>
-              <h2 className="font-sans text-base font-extrabold text-[#f0f4f5] tracking-tight">
+              <h2
+                id={titleId}
+                className="font-display text-base font-bold text-ink-primary tracking-tight"
+              >
                 Perfis de Mestre
               </h2>
-              <p className="text-[11px] text-[#cbd5e1]">
+              <p className="text-xs text-ink-secondary">
                 Cada mestre possui suas próprias playlists e cenas. A biblioteca de áudios é compartilhada.
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="taste-btn rounded-md p-2 text-[#cbd5e1] hover:text-[#f0f4f5] hover:bg-[#23232a]"
+            aria-label="Fechar gerenciador de perfis"
+            className="taste-btn rounded-md p-2 text-ink-secondary hover:text-ink-primary hover:bg-bg-hover"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
         <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
           {error && (
-            <div className="rounded-lg border border-[#cc001e]/40 bg-[#cc001e]/10 px-4 py-2.5 text-xs text-[#f0f4f5]">
+            <div
+              role="alert"
+              className="rounded-lg border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs text-ink-primary"
+            >
               {error}
             </div>
           )}
@@ -170,64 +194,73 @@ export const ProfileManagerModal: React.FC<Props> = ({
           {formMode !== 'none' ? (
             <form
               onSubmit={handleSaveForm}
-              className="rounded-lg border border-[#2a2a33] bg-[#0e0e0e] p-5 space-y-4"
+              className="rounded-lg border border-border-default bg-bg-base p-5 space-y-4"
             >
-              <div className="flex items-center justify-between border-b border-[#24242b] pb-3">
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#f0f4f5]">
-                  {formMode === 'create' ? 'Novo Perfil de Mestre' : 'Editar Perfil de Mestre'}
+              <div className="flex items-center justify-between border-b border-border-subtle pb-3">
+                <h3 className="text-sm font-bold text-ink-primary">
+                  {formMode === 'create' ? 'Novo perfil de mestre' : 'Editar perfil de mestre'}
                 </h3>
                 <button
                   type="button"
                   onClick={() => setFormMode('none')}
-                  className="text-xs text-[#cbd5e1] hover:text-white"
+                  className="text-xs text-ink-secondary hover:text-ink-primary"
                 >
                   Voltar à lista
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] mb-1.5">
-                    Nome do Mestre / Campanha
+                  <label
+                    htmlFor="profile-name-input"
+                    className="block text-xs font-medium text-ink-secondary mb-1.5"
+                  >
+                    Nome do mestre ou campanha
                   </label>
                   <input
+                    id="profile-name-input"
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Ex.: Mestre Lucas — Ordem Paranormal"
-                    className="w-full rounded-lg border border-[#2a2a33] bg-[#141417] px-3.5 py-2 text-sm text-[#f0f4f5] placeholder-[#4f5660] focus:border-[#cc001e] focus:outline-none"
-                    autoFocus
+                    className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-ink-primary placeholder-ink-muted focus:border-accent"
                     required
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] mb-1.5">
+                  <label
+                    htmlFor="profile-desc-input"
+                    className="block text-xs font-medium text-ink-secondary mb-1.5"
+                  >
                     Descrição (opcional)
                   </label>
                   <input
+                    id="profile-desc-input"
                     type="text"
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
                     placeholder="Ex.: Mesa de sábado, terror investigativo"
-                    className="w-full rounded-lg border border-[#2a2a33] bg-[#141417] px-3.5 py-2 text-sm text-[#f0f4f5] placeholder-[#4f5660] focus:border-[#cc001e] focus:outline-none"
+                    className="w-full rounded-lg border border-border-default bg-bg-surface px-3.5 py-2 text-sm text-ink-primary placeholder-ink-muted focus:border-accent"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] mb-1.5">
-                  Ícone / Avatar
-                </label>
+                <span className="block text-xs font-medium text-ink-secondary mb-1.5">
+                  Ícone do perfil
+                </span>
                 <div className="flex flex-wrap gap-1.5">
                   {AVATAR_PRESETS.map((em) => (
                     <button
                       key={em}
                       type="button"
                       onClick={() => setAvatar(em)}
-                      className={`taste-btn w-9 h-9 rounded-md flex items-center justify-center text-base border transition ${
+                      aria-pressed={avatar === em}
+                      aria-label={`Selecionar avatar ${em}`}
+                      className={`taste-btn w-9 h-9 rounded-md flex items-center justify-center text-base border ${
                         avatar === em
-                          ? 'bg-[#cc001e]/20 border-[#cc001e] scale-105'
-                          : 'bg-[#141417] border-[#2a2a33] hover:border-[#3d3d47]'
+                          ? 'bg-accent/20 border-accent'
+                          : 'bg-bg-surface border-border-default hover:border-border-strong'
                       }`}
                     >
                       {em}
@@ -237,16 +270,18 @@ export const ProfileManagerModal: React.FC<Props> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] mb-1.5">
-                  Cor do Perfil
-                </label>
+                <span className="block text-xs font-medium text-ink-secondary mb-1.5">
+                  Cor do perfil
+                </span>
                 <div className="flex flex-wrap items-center gap-2">
                   {COLOR_PRESETS.map((c) => (
                     <button
                       key={c}
                       type="button"
                       onClick={() => setColor(c)}
-                      className={`w-7 h-7 rounded-full border-2 transition ${
+                      aria-pressed={color.toLowerCase() === c.toLowerCase()}
+                      aria-label={`Selecionar cor ${c}`}
+                      className={`w-7 h-7 rounded-full border-2 transition-transform duration-150 ${
                         color.toLowerCase() === c.toLowerCase()
                           ? 'border-white scale-110 shadow-md'
                           : 'border-white/20 opacity-80 hover:opacity-100'
@@ -257,125 +292,132 @@ export const ProfileManagerModal: React.FC<Props> = ({
                   ))}
                   <input
                     type="color"
+                    aria-label="Escolher cor personalizada do perfil"
                     value={color}
                     onChange={(e) => setColor(e.target.value)}
-                    className="h-7 w-10 cursor-pointer rounded border border-[#2a2a33] bg-[#141417] p-0.5"
+                    className="h-7 w-10 cursor-pointer rounded border border-border-default bg-bg-surface p-0.5"
                     title="Cor personalizada"
                   />
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#24242b]">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-border-subtle">
                 <button
                   type="button"
                   onClick={() => setFormMode('none')}
-                  className="taste-btn rounded-lg border border-[#2a2a33] bg-[#1a1a1f] px-4 py-2 text-xs font-semibold text-[#cbd5e1] hover:text-white"
+                  className="taste-btn rounded-lg border border-border-default bg-bg-elevated px-4 py-2 text-xs font-semibold text-ink-secondary hover:text-ink-primary"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="taste-btn inline-flex items-center gap-1.5 rounded-lg bg-[#cc001e] hover:bg-[#e00022] px-5 py-2 text-xs font-bold text-white shadow-brand-glow-sm disabled:opacity-50"
+                  className="taste-btn inline-flex items-center gap-1.5 rounded-lg bg-accent hover:bg-accent-hover px-5 py-2 text-xs font-bold text-white shadow-brand-glow-sm disabled:opacity-50"
                 >
-                  <Check className="w-3.5 h-3.5" />
-                  {saving ? 'Salvando...' : formMode === 'create' ? 'Criar e Ativar' : 'Salvar'}
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  {saving ? 'Salvando...' : formMode === 'create' ? 'Criar e ativar' : 'Salvar'}
                 </button>
               </div>
             </form>
           ) : (
             <>
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#cbd5e1]">
+                <span className="text-xs font-semibold text-ink-secondary">
                   Perfis cadastrados ({profiles.length})
                 </span>
                 <button
+                  type="button"
                   onClick={openCreateForm}
-                  className="taste-btn inline-flex items-center gap-1.5 rounded-lg bg-[#cc001e] hover:bg-[#e00022] px-4 py-2 text-xs font-bold text-white shadow-brand-glow-sm"
+                  className="taste-btn inline-flex items-center gap-1.5 rounded-lg bg-accent hover:bg-accent-hover px-4 py-2 text-xs font-bold text-white shadow-brand-glow-sm"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  Novo Perfil de Mestre
+                  <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                  Novo perfil de mestre
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-2 gap-3">
                 {profiles.map((profile) => {
                   const isActive = profile.id === activeProfileId;
                   return (
                     <div
                       key={profile.id}
-                      onClick={() => {
-                        onSelectProfile(profile.id);
-                        onClose();
-                      }}
-                      className={`taste-card group relative rounded-lg border-2 p-4 cursor-pointer transition flex flex-col justify-between gap-3 ${
+                      className={`taste-card relative rounded-xl border p-4 flex flex-col justify-between gap-3 ${
                         isActive
-                          ? 'border-[#cc001e] bg-[#1b1417] shadow-brand-glow-sm'
-                          : 'border-[#24242b] bg-[#0e0e0e] hover:border-[#3d3d47] hover:bg-[#17171c]'
+                          ? 'border-accent bg-accent/10 shadow-brand-glow-sm'
+                          : 'border-border-subtle bg-bg-base hover:border-border-strong hover:bg-bg-elevated'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectProfile(profile.id);
+                            onClose();
+                          }}
+                          className="flex items-center gap-3 min-w-0 flex-1 text-left rounded-md"
+                        >
+                          <span
                             className="w-11 h-11 rounded-lg flex items-center justify-center text-2xl shrink-0 border"
                             style={{
                               backgroundColor: `${profile.color || '#cc001e'}18`,
                               borderColor: `${profile.color || '#cc001e'}55`,
                             }}
+                            aria-hidden="true"
                           >
                             {profile.avatar}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-sm font-extrabold text-[#f0f4f5] truncate">
+                          </span>
+                          <span className="min-w-0 block">
+                            <span className="flex items-center gap-2">
+                              <span className="text-sm font-bold text-ink-primary truncate">
                                 {profile.name}
-                              </h3>
+                              </span>
                               {isActive && (
-                                <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-[#cc001e] text-white shrink-0">
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent text-white shrink-0">
                                   Ativo
                                 </span>
                               )}
-                            </div>
-                            <p className="text-[11px] text-[#cbd5e1] line-clamp-1 mt-0.5">
+                            </span>
+                            <span className="block text-xs text-ink-secondary line-clamp-1 mt-0.5">
                               {profile.description || 'Playlists e cenas independentes'}
-                            </p>
-                          </div>
-                        </div>
+                            </span>
+                          </span>
+                        </button>
 
-                        <div
-                          className="flex items-center gap-1 shrink-0"
-                          onClick={(e) => e.stopPropagation()}
-                        >
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
+                            type="button"
                             onClick={() => openEditForm(profile)}
-                            className="taste-btn p-1.5 rounded-md bg-[#141417] border border-[#2a2a33] text-[#cbd5e1] hover:text-white"
+                            aria-label={`Editar perfil ${profile.name}`}
+                            className="taste-btn p-1.5 rounded-md bg-bg-surface border border-border-default text-ink-secondary hover:text-ink-primary"
                             title="Editar perfil"
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
+                            <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleDeleteProfile(profile)}
                             disabled={profiles.length <= 1}
-                            className="taste-btn p-1.5 rounded-md bg-[#141417] border border-[#2a2a33] text-[#cc001e] hover:bg-[#cc001e]/20 disabled:opacity-30 disabled:cursor-not-allowed"
+                            aria-label={`Excluir perfil ${profile.name}`}
+                            className="taste-btn p-1.5 rounded-md bg-bg-surface border border-border-default text-accent-text hover:bg-accent/20 disabled:opacity-30 disabled:cursor-not-allowed"
                             title={
                               profiles.length <= 1
                                 ? 'É necessário manter ao menos um perfil'
                                 : 'Excluir perfil'
                             }
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between pt-2 border-t border-[#24242b]/80 text-[11px] font-mono text-[#cbd5e1]">
-                        <span className="inline-flex items-center gap-1">
-                          <ListMusic className="w-3 h-3 text-[#cc001e]" />
+                      <div className="flex items-center justify-between pt-2 border-t border-border-subtle text-xs font-mono tabular-nums text-ink-secondary">
+                        <span className="inline-flex items-center gap-1.5">
+                          <ListMusic className="w-3.5 h-3.5 text-accent-text" aria-hidden="true" />
                           {profile.playlistCount ?? 0}{' '}
                           {(profile.playlistCount ?? 0) === 1 ? 'playlist' : 'playlists'}
                         </span>
-                        <span className="inline-flex items-center gap-1">
-                          <Sparkles className="w-3 h-3 text-[#f59e0b]" />
+                        <span className="inline-flex items-center gap-1.5">
+                          <Sparkles className="w-3.5 h-3.5 text-status-warn" aria-hidden="true" />
                           {profile.sceneCount ?? 0}{' '}
                           {(profile.sceneCount ?? 0) === 1 ? 'cena' : 'cenas'}
                         </span>

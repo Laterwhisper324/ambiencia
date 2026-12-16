@@ -130,109 +130,122 @@ export const PlaylistEditorView: React.FC<Props> = ({
   return (
     <div className="space-y-5">
       {/* Playlist Header Card */}
-      <div className="taste-card rounded-md border border-[#2a2a33] bg-[#141417] p-6 shadow-card-elevated">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="taste-card rounded-xl border border-border-default bg-bg-surface p-6 shadow-card-elevated">
+        <div className="flex items-center justify-between gap-4">
           {editingHeader ? (
             <div className="flex-1 space-y-2">
               <input
                 type="text"
+                aria-label="Nome da playlist"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
-                className="w-full rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-4 py-2 text-base font-bold text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none"
+                className="w-full rounded-lg border border-border-default bg-bg-base px-4 py-2 text-base font-bold text-ink-primary focus:border-accent"
               />
               <input
                 type="text"
+                aria-label="Descrição da playlist"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 placeholder="Descrição da playlist..."
-                className="w-full rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-4 py-2 text-xs text-[#cbd5e1] focus:border-[#cc001e] focus:outline-none"
+                className="w-full rounded-lg border border-border-default bg-bg-base px-4 py-2 text-xs text-ink-secondary placeholder-ink-muted focus:border-accent"
               />
               <div className="flex items-center gap-2 pt-1">
                 <button
+                  type="button"
                   onClick={handleSaveHeader}
-                  className="taste-btn inline-flex items-center gap-1.5 rounded-md bg-[#cc001e] px-4 py-1.5 text-xs font-bold text-white shadow-brand-glow-sm"
+                  className="taste-btn inline-flex items-center gap-1.5 rounded-md bg-accent px-4 py-1.5 text-xs font-bold text-white shadow-brand-glow-sm"
                 >
-                  <Check className="w-3.5 h-3.5" /> Salvar
+                  <Check className="w-3.5 h-3.5" aria-hidden="true" /> Salvar
                 </button>
                 <button
+                  type="button"
                   onClick={() => setEditingHeader(false)}
-                  className="taste-btn inline-flex items-center gap-1.5 rounded-md bg-[#23232a] px-3.5 py-1.5 text-xs text-[#cbd5e1] hover:text-[#f0f4f5]"
+                  className="taste-btn inline-flex items-center gap-1.5 rounded-md bg-bg-hover px-3.5 py-1.5 text-xs text-ink-secondary hover:text-ink-primary"
                 >
-                  <X className="w-3.5 h-3.5" /> Cancelar
+                  <X className="w-3.5 h-3.5" aria-hidden="true" /> Cancelar
                 </button>
               </div>
             </div>
           ) : (
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <div className="flex items-center gap-3">
-                <h2 className="font-sans text-xl font-extrabold tracking-tight text-[#f0f4f5]">
+                <h2 className="font-display text-2xl font-bold tracking-tight text-ink-primary truncate">
                   {playlist.name}
                 </h2>
-                <span className="rounded-full bg-[#cc001e]/15 border border-[#cc001e]/30 px-3 py-0.5 text-xs font-mono font-bold text-[#cc001e]">
-                  {playlist.tracks.length} faixas
+                <span className="rounded-full bg-accent/15 border border-accent/30 px-3 py-0.5 text-xs font-mono tabular-nums font-bold text-accent-text shrink-0">
+                  {playlist.tracks.length} {playlist.tracks.length === 1 ? 'faixa' : 'faixas'}
                 </span>
               </div>
-              <p className="text-xs text-[#cbd5e1]">
+              <p className="text-xs text-ink-secondary">
                 {playlist.description || 'Arraste as faixas para reordenar a sequência de reprodução.'}
               </p>
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-2 shrink-0">
             <button
+              type="button"
               onClick={() => onPlayPlaylist(playlist, 0)}
               disabled={playlist.tracks.length === 0}
-              className="taste-btn inline-flex items-center gap-2 rounded-lg bg-[#cc001e] hover:bg-[#e00022] text-white font-bold px-5 py-2.5 text-xs transition disabled:opacity-40 shadow-brand-glow-sm"
+              className="taste-btn inline-flex items-center gap-2 rounded-lg bg-accent hover:bg-accent-hover text-white font-bold px-5 py-2.5 text-xs disabled:opacity-40 shadow-brand-glow-sm"
             >
-              <Play className="w-4 h-4 fill-current ml-0.5" />
-              Tocar Playlist
+              <Play className="w-4 h-4 fill-current ml-0.5" aria-hidden="true" />
+              Tocar playlist
             </button>
 
             <button
+              type="button"
               onClick={() => {
                 setName(playlist.name);
                 setDescription(playlist.description);
                 setEditingHeader(true);
               }}
-              className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-[#2a2a33] bg-[#0e0e0e] hover:bg-[#23232a] px-3.5 py-2.5 text-xs text-[#f0f4f5]"
+              className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-bg-base hover:bg-bg-hover px-3.5 py-2.5 text-xs text-ink-primary"
               title="Renomear playlist"
             >
-              <Edit3 className="w-3.5 h-3.5" />
+              <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
               Renomear
             </button>
 
             <button
+              type="button"
               onClick={handleDuplicate}
-              className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-[#2a2a33] bg-[#0e0e0e] hover:bg-[#23232a] px-3.5 py-2.5 text-xs text-[#f0f4f5]"
+              className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-bg-base hover:bg-bg-hover px-3.5 py-2.5 text-xs text-ink-primary"
               title="Duplicar playlist"
             >
-              <Copy className="w-3.5 h-3.5" />
+              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
               Duplicar
             </button>
 
             <button
+              type="button"
               onClick={handleDeletePlaylist}
-              className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-[#cc001e]/30 bg-[#cc001e]/10 hover:bg-[#cc001e]/20 px-3.5 py-2.5 text-xs text-[#cc001e]"
+              aria-label={`Excluir playlist ${playlist.name}`}
+              className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-accent/30 bg-accent/10 hover:bg-accent/20 px-3.5 py-2.5 text-xs text-accent-text"
               title="Excluir playlist"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
             </button>
           </div>
         </div>
 
         {/* Add track from library or import YouTube link */}
-        <div className="mt-5 pt-5 border-t border-[#24242b] space-y-3">
+        <div className="mt-5 pt-5 border-t border-border-subtle space-y-3">
           {importError && (
-            <div className="rounded-lg border border-[#cc001e]/40 bg-[#cc001e]/10 px-4 py-2.5 text-xs text-[#f0f4f5]">
+            <div
+              role="alert"
+              className="rounded-lg border border-accent/40 bg-accent/10 px-4 py-2.5 text-xs text-ink-primary"
+            >
               {importError}
             </div>
           )}
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="flex items-center gap-2.5">
             <select
+              aria-label="Selecionar faixa da biblioteca para adicionar"
               value={selectedAddTrackId}
               onChange={(e) => setSelectedAddTrackId(e.target.value)}
-              className="flex-1 rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-4 py-2.5 text-xs text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none"
+              className="flex-1 rounded-lg border border-border-default bg-bg-base px-4 py-2.5 text-xs text-ink-primary focus:border-accent"
             >
               <option value="">+ Selecionar faixa da biblioteca para incluir...</option>
               {allTracks.map((t) => (
@@ -245,30 +258,28 @@ export const PlaylistEditorView: React.FC<Props> = ({
               type="button"
               onClick={handleAddTrack}
               disabled={!selectedAddTrackId}
-              className="taste-btn rounded-lg bg-[#23232a] hover:bg-[#cc001e] hover:text-white text-[#f0f4f5] font-semibold px-4 py-2.5 text-xs transition inline-flex items-center justify-center gap-1.5 disabled:opacity-40"
+              className="taste-btn rounded-lg bg-bg-hover hover:bg-accent hover:text-white text-ink-primary font-semibold px-4 py-2.5 text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-40"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className="w-4 h-4" aria-hidden="true" />
               Adicionar
             </button>
           </div>
 
-          <form
-            onSubmit={handleImportYouTubeUrl}
-            className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5"
-          >
+          <form onSubmit={handleImportYouTubeUrl} className="flex items-center gap-2.5">
             <input
               type="text"
+              aria-label="Link de vídeo ou playlist do YouTube"
               value={ytImportUrl}
               onChange={(e) => setYtImportUrl(e.target.value)}
               placeholder="Cole link de vídeo ou playlist do YouTube (music.youtube.com/playlist?list=...)"
-              className="flex-1 rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-4 py-2.5 text-xs text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none"
+              className="flex-1 rounded-lg border border-border-default bg-bg-base px-4 py-2.5 text-xs text-ink-primary placeholder-ink-muted focus:border-accent"
             />
             <button
               type="submit"
               disabled={!ytImportUrl.trim() || importingYt}
-              className="taste-btn rounded-lg bg-[#cc001e] hover:bg-[#e00022] text-white font-bold px-5 py-2.5 text-xs transition inline-flex items-center justify-center gap-2 disabled:opacity-40 shadow-brand-glow-sm"
+              className="taste-btn rounded-lg bg-accent hover:bg-accent-hover text-white font-bold px-5 py-2.5 text-xs inline-flex items-center justify-center gap-2 disabled:opacity-40 shadow-brand-glow-sm"
             >
-              <Youtube className="w-4 h-4" />
+              <Youtube className="w-4 h-4" aria-hidden="true" />
               {importingYt ? 'Importando...' : 'Importar do YouTube'}
             </button>
           </form>
@@ -277,10 +288,10 @@ export const PlaylistEditorView: React.FC<Props> = ({
 
       {/* Draggable Track Queue */}
       {playlist.tracks.length === 0 ? (
-        <div className="rounded-md border border-[#2a2a33] bg-[#141417] p-12 text-center">
-          <Music className="w-8 h-8 text-[#4f5660] mx-auto mb-2" />
-          <p className="text-sm text-[#f0f4f5] font-semibold">Playlist vazia</p>
-          <p className="text-xs text-[#cbd5e1] mt-1">
+        <div className="rounded-xl border border-border-default bg-bg-surface p-12 text-center">
+          <Music className="w-8 h-8 text-ink-muted mx-auto mb-2" aria-hidden="true" />
+          <p className="text-sm text-ink-primary font-semibold">Playlist vazia</p>
+          <p className="text-xs text-ink-secondary mt-1">
             Adicione faixas da biblioteca ou cole links do YouTube para compor a playlist.
           </p>
         </div>
@@ -308,75 +319,85 @@ export const PlaylistEditorView: React.FC<Props> = ({
                     setDraggedIndex(null);
                   }
                 }}
-                className={`taste-card rounded-lg border p-3.5 transition flex items-center justify-between gap-3 cursor-grab active:cursor-grabbing ${
+                className={`taste-card rounded-xl border p-3.5 flex items-center justify-between gap-3 cursor-grab active:cursor-grabbing ${
                   isDragOver
-                    ? 'border-[#cc001e] bg-[#cc001e]/20 scale-[1.01]'
+                    ? 'border-accent bg-accent/20'
                     : isPlayingThis
-                    ? 'border-[#cc001e] bg-[#cc001e]/10 shadow-brand-glow-sm'
-                    : 'border-[#24242b] bg-[#141417] hover:border-[#383842]'
+                    ? 'border-accent bg-accent/10 shadow-brand-glow-sm'
+                    : 'border-border-subtle bg-bg-surface hover:border-border-strong'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <GripVertical className="w-4 h-4 text-[#5a5a66] shrink-0" />
-                  <span className="w-6 text-xs font-mono text-[#cbd5e1] text-center shrink-0">
+                  <GripVertical className="w-4 h-4 text-ink-muted shrink-0" aria-hidden="true" />
+                  <span className="w-6 text-xs font-mono tabular-nums text-ink-secondary text-center shrink-0">
                     {idx + 1}
                   </span>
                   <button
+                    type="button"
                     onClick={() => onPlayPlaylist(playlist, idx)}
-                    className={`taste-btn w-9 h-9 rounded-md flex items-center justify-center shrink-0 transition ${
+                    aria-label={`Tocar a partir da faixa ${track.title}`}
+                    className={`taste-btn w-9 h-9 rounded-md flex items-center justify-center shrink-0 ${
                       isPlayingThis
-                        ? 'bg-[#cc001e] text-white shadow-brand-glow-sm'
-                        : 'bg-[#23232a] text-[#f0f4f5] hover:bg-[#cc001e] hover:text-white'
+                        ? 'bg-accent text-white shadow-brand-glow-sm'
+                        : 'bg-bg-hover text-ink-primary hover:bg-accent hover:text-white'
                     }`}
                     title="Tocar a partir desta faixa"
                   >
-                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                    <Play className="w-4 h-4 fill-current ml-0.5" aria-hidden="true" />
                   </button>
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <span className="text-xs sm:text-sm font-semibold text-[#f0f4f5] truncate">
+                      <span className="text-sm font-semibold text-ink-primary truncate">
                         {track.title}
                       </span>
                       {track.sourceType === 'youtube' ? (
-                        <span className="inline-flex items-center gap-1 text-[9px] font-mono uppercase px-2 py-0.5 rounded-full border border-[#cc001e]/30 bg-[#cc001e]/10 text-[#cc001e]">
-                          <Youtube className="w-3 h-3" /> YT
+                        <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full border border-accent/35 bg-accent/10 text-accent-text">
+                          <Youtube className="w-3 h-3" aria-hidden="true" /> YT
                         </span>
                       ) : (
-                        <span className="text-[9px] font-mono uppercase px-2 py-0.5 rounded-full border border-[#2a2a33] bg-[#0e0e0e] text-[#cbd5e1]">
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border border-border-default bg-bg-base text-ink-secondary">
                           MP3
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-[#cbd5e1] truncate mt-0.5">
-                      {track.tags.map((t) => `#${t}`).join('  ')}
-                    </div>
+                    {track.tags.length > 0 && (
+                      <div className="text-[11px] text-ink-secondary truncate mt-0.5">
+                        {track.tags.map((t) => `#${t}`).join('  ')}
+                      </div>
+                    )}
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
                   <button
+                    type="button"
                     onClick={() => handleReorder(idx, idx - 1)}
                     disabled={idx === 0}
-                    className="taste-btn p-1.5 rounded-md text-[#cbd5e1] hover:bg-[#23232a] hover:text-[#f0f4f5] disabled:opacity-25"
+                    aria-label={`Mover ${track.title} para cima`}
+                    className="taste-btn p-1.5 rounded-md text-ink-secondary hover:bg-bg-hover hover:text-ink-primary disabled:opacity-25"
                     title="Mover para cima"
                   >
-                    <ArrowUp className="w-3.5 h-3.5" />
+                    <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => handleReorder(idx, idx + 1)}
                     disabled={idx === playlist.tracks.length - 1}
-                    className="taste-btn p-1.5 rounded-md text-[#cbd5e1] hover:bg-[#23232a] hover:text-[#f0f4f5] disabled:opacity-25"
+                    aria-label={`Mover ${track.title} para baixo`}
+                    className="taste-btn p-1.5 rounded-md text-ink-secondary hover:bg-bg-hover hover:text-ink-primary disabled:opacity-25"
                     title="Mover para baixo"
                   >
-                    <ArrowDown className="w-3.5 h-3.5" />
+                    <ArrowDown className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                   <button
+                    type="button"
                     onClick={() => handleRemoveAtIndex(idx)}
-                    className="taste-btn p-1.5 rounded-md text-[#cbd5e1] hover:bg-[#cc001e]/20 hover:text-[#cc001e]"
+                    aria-label={`Remover ${track.title} da playlist`}
+                    className="taste-btn p-1.5 rounded-md text-ink-secondary hover:bg-accent/20 hover:text-accent-text"
                     title="Remover faixa da playlist"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>

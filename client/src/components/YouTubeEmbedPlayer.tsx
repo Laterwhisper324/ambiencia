@@ -53,16 +53,36 @@ export interface YouTubePlayerHandle {
   setVolume: (vol0to1: number) => void;
   getCurrentTime: () => number;
   getDuration: () => number;
+  getPlayerState: () => number;
 }
 
 interface Props {
   active: boolean;
+  unlocked: boolean;
   onEnded: () => void;
   onDurationChange: (durationSec: number) => void;
-  onTimeUpdate: (currentSec: number) => void;
+  onError?: (code: number, message: string) => void;
+  onVisibilityResync?: () => void;
+  onAutoplayBlocked?: () => void;
 }
 
 let ytApiPromise: Promise<void> | null = null;
+
+function describeYouTubeError(code: number): string {
+  switch (code) {
+    case 2:
+      return 'ID de vídeo do YouTube inválido.';
+    case 5:
+      return 'Erro de reprodução HTML5 no player do YouTube.';
+    case 100:
+      return 'Vídeo removido ou privado no YouTube (código 100).';
+    case 101:
+    case 150:
+      return `O criador bloqueou a incorporação deste vídeo fora do YouTube (código ${code}).`;
+    default:
+      return `Erro no player do YouTube (código ${code}).`;
+  }
+}
 
 function loadYouTubeIframeApi(): Promise<void> {
   if (window.YT && typeof window.YT.Player === 'function') {
@@ -93,31 +113,83 @@ function loadYouTubeIframeApi(): Promise<void> {
 }
 
 export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
-  ({ active, onEnded, onDurationChange, onTimeUpdate }, ref) => {
+  (
+    {
+      active,
+      unlocked,
+      onEnded,
+      onDurationChange,
+      onError,
+      onVisibilityResync,
+      onAutoplayBlocked,
+    },
+    ref
+  ) => {
     const wrapperRef = useRef<HTMLDivElement | null>(null);
     const playerRef = useRef<YTPlayerInstance | null>(null);
     const readyRef = useRef<boolean>(false);
     const initializingRef = useRef<boolean>(false);
     const currentVideoIdRef = useRef<string | null>(null);
     const desiredVolumeRef = useRef<number>(85);
+    const autoplayCheckTimerRef = useRef<number | null>(null);
     const pendingCommandRef = useRef<{
       videoId: string;
       startSec: number;
       autoPlay: boolean;
     } | null>(null);
 
-    // Keep latest callbacks in refs so we never recreate YT.Player on parent re-renders
+    // Keep latest callbacks in refs so YT.Player is never torn down on parent updates
     const activeRef = useRef(active);
+    const unlockedRef = useRef(unlocked);
     const onEndedRef = useRef(onEnded);
     const onDurationChangeRef = useRef(onDurationChange);
-    const onTimeUpdateRef = useRef(onTimeUpdate);
+    const onErrorRef = useRef(onError);
+    const onVisibilityResyncRef = useRef(onVisibilityResync);
+    const onAutoplayBlockedRef = useRef(onAutoplayBlocked);
 
     useEffect(() => {
       activeRef.current = active;
+      unlockedRef.current = unlocked;
       onEndedRef.current = onEnded;
       onDurationChangeRef.current = onDurationChange;
-      onTimeUpdateRef.current = onTimeUpdate;
-    }, [active, onEnded, onDurationChange, onTimeUpdate]);
+      onErrorRef.current = onError;
+      onVisibilityResyncRef.current = onVisibilityResync;
+      onAutoplayBlockedRef.current = onAutoplayBlocked;
+    }, [
+      active,
+      unlocked,
+      onEnded,
+      onDurationChange,
+      onError,
+      onVisibilityResync,
+      onAutoplayBlocked,
+    ]);
+
+    const clearAutoplayWatchdog = () => {
+      if (autoplayCheckTimerRef.current !== null) {
+        window.clearTimeout(autoplayCheckTimerRef.current);
+        autoplayCheckTimerRef.current = null;
+      }
+    };
+
+    const armAutoplayWatchdog = (player: YTPlayerInstance, expectedVideoId: string) => {
+      clearAutoplayWatchdog();
+      autoplayCheckTimerRef.current = window.setTimeout(() => {
+        autoplayCheckTimerRef.current = null;
+        if (!activeRef.current || !unlockedRef.current) return;
+        if (currentVideoIdRef.current !== expectedVideoId) return;
+        try {
+          const state =
+            typeof player.getPlayerState === 'function' ? player.getPlayerState() : -1;
+          // -1 (unstarted) or 5 (cued) after autoPlay request usually signals browser autoplay block
+          if (state === -1 || state === 5) {
+            onAutoplayBlockedRef.current?.();
+          }
+        } catch {
+          // ignore
+        }
+      }, 2800);
+    };
 
     const applyCommandToReadyPlayer = (
       player: YTPlayerInstance,
@@ -132,7 +204,9 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
           const safeStart = Math.max(0, cmd.startSec || 0);
           if (cmd.autoPlay && typeof player.loadVideoById === 'function') {
             player.loadVideoById(cmd.videoId, safeStart);
+            armAutoplayWatchdog(player, cmd.videoId);
           } else if (typeof player.cueVideoById === 'function') {
+            clearAutoplayWatchdog();
             player.cueVideoById(cmd.videoId, safeStart);
           }
         } else {
@@ -148,9 +222,20 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
           ) {
             player.seekTo(cmd.startSec, true);
           }
-          if (cmd.autoPlay && playerState !== 1 && playerState !== 3 && typeof player.playVideo === 'function') {
+          if (
+            cmd.autoPlay &&
+            playerState !== 1 &&
+            playerState !== 3 &&
+            typeof player.playVideo === 'function'
+          ) {
             player.playVideo();
-          } else if (!cmd.autoPlay && (playerState === 1 || playerState === 3) && typeof player.pauseVideo === 'function') {
+            armAutoplayWatchdog(player, cmd.videoId);
+          } else if (
+            !cmd.autoPlay &&
+            (playerState === 1 || playerState === 3) &&
+            typeof player.pauseVideo === 'function'
+          ) {
+            clearAutoplayWatchdog();
             player.pauseVideo();
           }
         }
@@ -159,7 +244,11 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
       }
     };
 
-    const ensurePlayerInitialized = (initialVideoId: string, startSec: number, autoPlay: boolean) => {
+    const ensurePlayerInitialized = (
+      initialVideoId: string,
+      startSec: number,
+      autoPlay: boolean
+    ) => {
       if (readyRef.current && playerRef.current) {
         applyCommandToReadyPlayer(playerRef.current, {
           videoId: initialVideoId,
@@ -179,7 +268,6 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
           return;
         }
 
-        // Create an isolated child node so React's DOM reconciler never conflicts with YT's iframe replacement
         wrapperRef.current.innerHTML = '';
         const mountNode = document.createElement('div');
         wrapperRef.current.appendChild(mountNode);
@@ -193,12 +281,12 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
 
         new window.YT.Player(mountNode, {
           width: '200',
-          height: '112',
+          height: '200',
           videoId: initCmd.videoId,
           host: 'https://www.youtube.com',
           playerVars: {
             autoplay: initCmd.autoPlay ? 1 : 0,
-            start: Math.floor(initCmd.startSec || 0),
+            start: Math.floor(Math.max(0, initCmd.startSec || 0)),
             controls: 1,
             disablekb: 1,
             rel: 0,
@@ -223,7 +311,11 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
               }
             },
             onStateChange: (event) => {
+              if (event.data === 1 || event.data === 3) {
+                clearAutoplayWatchdog();
+              }
               if (event.data === 0) {
+                clearAutoplayWatchdog();
                 onEndedRef.current();
               } else if (event.data === 1 && event.target) {
                 const dur =
@@ -233,35 +325,35 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
                 if (dur > 0) onDurationChangeRef.current(dur);
               }
             },
+            onError: (event) => {
+              clearAutoplayWatchdog();
+              const code = typeof event?.data === 'number' ? event.data : -1;
+              const message = describeYouTubeError(code);
+              console.warn(`[YouTubePlayer] Erro ${code}: ${message}`);
+              onErrorRef.current?.(code, message);
+            },
           },
         });
       });
     };
 
-    // Single poll timer for progress updates while active
+    // Resync playback when returning to a backgrounded browser tab
     useEffect(() => {
-      const interval = window.setInterval(() => {
-        const player = playerRef.current;
-        if (readyRef.current && player && activeRef.current) {
-          try {
-            const state =
-              typeof player.getPlayerState === 'function' ? player.getPlayerState() : -1;
-            if (state === 1) {
-              const cur =
-                typeof player.getCurrentTime === 'function' ? player.getCurrentTime() || 0 : 0;
-              const dur =
-                typeof player.getDuration === 'function' ? player.getDuration() || 0 : 0;
-              onTimeUpdateRef.current(cur);
-              if (dur > 0) onDurationChangeRef.current(dur);
-            }
-          } catch {
-            // ignore transient iframe errors
-          }
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'visible' && activeRef.current && unlockedRef.current) {
+          onVisibilityResyncRef.current?.();
         }
-      }, 300);
-
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
       return () => {
-        window.clearInterval(interval);
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      };
+    }, []);
+
+    // Cleanup player instance on unmount
+    useEffect(() => {
+      return () => {
+        clearAutoplayWatchdog();
         if (playerRef.current && typeof playerRef.current.destroy === 'function') {
           try {
             playerRef.current.destroy();
@@ -287,6 +379,7 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
         }
       },
       pause() {
+        clearAutoplayWatchdog();
         const player = playerRef.current;
         if (readyRef.current && player && typeof player.pauseVideo === 'function') {
           player.pauseVideo();
@@ -320,18 +413,28 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
         }
         return 0;
       },
+      getPlayerState() {
+        const player = playerRef.current;
+        if (readyRef.current && player && typeof player.getPlayerState === 'function') {
+          return player.getPlayerState();
+        }
+        return -1;
+      },
     }));
+
+    const isVisible = active && unlocked;
 
     return (
       <div
-        className={`transition-all duration-300 overflow-hidden rounded-lg border border-slate-700/80 bg-black shadow-xl ${
-          active
-            ? 'w-36 h-20 opacity-100 pointer-events-auto'
-            : 'w-0 h-0 opacity-0 pointer-events-none absolute -z-10'
+        className={`fixed bottom-24 left-5 z-30 overflow-hidden rounded-lg border border-border-default bg-bg-base shadow-card-elevated transition-opacity duration-200 ${
+          isVisible
+            ? 'w-[200px] h-[200px] opacity-100 pointer-events-auto'
+            : 'w-0 h-0 opacity-0 pointer-events-none border-0 shadow-none'
         }`}
+        aria-hidden={!isVisible}
         title="Player Embutido Oficial do YouTube (IFrame API)"
       >
-        <div ref={wrapperRef} className="w-full h-full" />
+        <div ref={wrapperRef} className="w-[200px] h-[200px]" />
       </div>
     );
   }

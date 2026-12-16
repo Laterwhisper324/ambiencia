@@ -8,8 +8,7 @@ interface AnimatedPlayButtonProps {
 }
 
 /**
- * Animated Play/Pause button from Uiverse.io by MuhammadHasann (popular-seahorse-73),
- * adapted to the Ambiência carmine-red & obsidian palette.
+ * Semantic Play/Pause toggle button using native <button aria-pressed>.
  */
 export const AnimatedPlayButton: React.FC<AnimatedPlayButtonProps> = ({
   isPlaying,
@@ -17,40 +16,25 @@ export const AnimatedPlayButton: React.FC<AnimatedPlayButtonProps> = ({
   title,
   disabled = false,
 }) => {
+  const accessibleLabel = title || (isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)');
+
   return (
-    <div
-      className={`popular-seahorse-cont ${disabled ? 'opacity-50 pointer-events-none' : ''}`}
-      title={title || (isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)')}
+    <button
+      type="button"
+      className="play-toggle-btn"
+      data-playing={isPlaying ? 'true' : 'false'}
+      aria-pressed={isPlaying}
+      aria-label={accessibleLabel}
+      title={accessibleLabel}
+      disabled={disabled}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
     >
-      <input
-        className="toggle-input"
-        id="popular-seahorse-play-toggle"
-        name="popular-seahorse-play-toggle"
-        type="checkbox"
-        checked={isPlaying}
-        onChange={(e) => {
-          e.stopPropagation();
-          onToggle();
-        }}
-        disabled={disabled}
-      />
-      <label
-        className="toggle-label"
-        htmlFor="popular-seahorse-play-toggle"
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === ' ' || e.key === 'Enter') {
-            e.preventDefault();
-            onToggle();
-          }
-        }}
-        aria-label={title || (isPlaying ? 'Pausar' : 'Reproduzir')}
-      >
-        <div className="cont-label-play">
-          <span className="label-play" />
-        </div>
-      </label>
-    </div>
+      <span className="play-toggle-knob" aria-hidden="true">
+        <span className="play-toggle-glyph" />
+      </span>
+    </button>
   );
 };
