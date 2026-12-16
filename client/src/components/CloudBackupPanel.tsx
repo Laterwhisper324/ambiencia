@@ -10,12 +10,14 @@ import {
   X,
 } from 'lucide-react';
 import { api, type CloudSyncStatus } from '../services/api';
+import { useFeedback } from './FeedbackContext';
 
 interface Props {
   onRefreshData: () => Promise<void>;
 }
 
 export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
+  const { confirm } = useFeedback();
   const [status, setStatus] = useState<CloudSyncStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -99,14 +101,18 @@ export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (
-      importMode === 'replace' &&
-      !window.confirm(
-        'Modo SUBSTITUIR selecionado: isso substituirá todos os perfis, links, playlists e cenas atuais pelos dados deste arquivo JSON. Deseja continuar?'
-      )
-    ) {
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
+    if (importMode === 'replace') {
+      const ok = await confirm({
+        title: 'Substituir dados atuais pelo backup JSON',
+        message:
+          'Modo SUBSTITUIR selecionado: isso substituirá todos os perfis, links, playlists e cenas atuais pelos dados deste arquivo JSON. Deseja continuar?',
+        confirmLabel: 'Substituir tudo',
+        danger: true,
+      });
+      if (!ok) {
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        return;
+      }
     }
 
     setFeedback(null);

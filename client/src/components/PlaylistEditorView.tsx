@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Playlist, Track } from '../types';
 import { api } from '../services/api';
+import { useFeedback } from './FeedbackContext';
 
 interface Props {
   playlist: Playlist;
@@ -35,6 +36,7 @@ export const PlaylistEditorView: React.FC<Props> = ({
   onRefreshData,
   onSelectPlaylistId,
 }) => {
+  const { confirm, toast } = useFeedback();
   const [editingHeader, setEditingHeader] = useState(false);
   const [name, setName] = useState(playlist.name);
   const [description, setDescription] = useState(playlist.description);
@@ -66,10 +68,21 @@ export const PlaylistEditorView: React.FC<Props> = ({
   };
 
   const handleDeletePlaylist = async () => {
-    if (!window.confirm(`Deseja excluir a playlist "${playlist.name}"?`)) return;
-    await api.deletePlaylist(playlist.id);
-    await onRefreshData();
-    onSelectPlaylistId(null);
+    const ok = await confirm({
+      title: 'Excluir playlist',
+      message: `Deseja excluir a playlist "${playlist.name}"? As faixas continuam salvas na Biblioteca.`,
+      confirmLabel: 'Excluir playlist',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deletePlaylist(playlist.id);
+      await onRefreshData();
+      onSelectPlaylistId(null);
+      toast(`Playlist "${playlist.name}" excluída.`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Erro ao excluir playlist.', 'error');
+    }
   };
 
   const handleReorder = async (fromIndex: number, toIndex: number) => {

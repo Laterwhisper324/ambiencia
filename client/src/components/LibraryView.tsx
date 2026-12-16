@@ -19,6 +19,7 @@ import {
 import type { Playlist, Track } from '../types';
 import { api } from '../services/api';
 import { CloudBackupPanel } from './CloudBackupPanel';
+import { useFeedback } from './FeedbackContext';
 
 interface Props {
   tracks: Track[];
@@ -66,6 +67,7 @@ export const LibraryView: React.FC<Props> = ({
   onPlayTrack,
   onRefreshData,
 }) => {
+  const { confirm, toast } = useFeedback();
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'mp3' | 'youtube' | 'ambient'>('all');
   const [selectedTag, setSelectedTag] = useState<string>('');
@@ -230,15 +232,22 @@ export const LibraryView: React.FC<Props> = ({
   };
 
   const handleDeleteTrack = async (track: Track) => {
-    if (!window.confirm(`Deseja realmente remover a faixa "${track.title}" da biblioteca?`)) {
-      return;
-    }
+    const ok = await confirm({
+      title: 'Remover faixa da biblioteca',
+      message: `Deseja realmente remover a faixa "${track.title}" da biblioteca?`,
+      confirmLabel: 'Remover faixa',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteTrack(track.id);
       await onRefreshData();
       setSuccessMsg(`Faixa "${track.title}" removida.`);
+      toast(`Faixa "${track.title}" removida.`, 'success');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao excluir faixa.');
+      const msg = err instanceof Error ? err.message : 'Erro ao excluir faixa.';
+      setErrorMsg(msg);
+      toast(msg, 'error');
     }
   };
 

@@ -3,6 +3,7 @@ import { X, Plus, Edit3, Trash2, Check, UserCog, ListMusic, Sparkles } from 'luc
 import type { MasterProfile } from '../types';
 import { api } from '../services/api';
 import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
+import { useFeedback } from './FeedbackContext';
 
 interface Props {
   open: boolean;
@@ -39,6 +40,7 @@ export const ProfileManagerModal: React.FC<Props> = ({
 }) => {
   const titleId = useId();
   const dialogRef = useDialogAccessibility(open, onClose);
+  const { confirm, toast } = useFeedback();
 
   const [formMode, setFormMode] = useState<'none' | 'create' | 'edit'>('none');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -119,9 +121,13 @@ export const ProfileManagerModal: React.FC<Props> = ({
 
   const handleDeleteProfile = async (profile: MasterProfile) => {
     if (profiles.length <= 1) return;
-    const confirmed = window.confirm(
-      `Excluir o perfil "${profile.name}"?\n\nAs playlists e cenas deste perfil serão removidas, mas todas as faixas da Biblioteca compartilhada continuam salvas.`
-    );
+    const confirmed = await confirm({
+      title: `Excluir perfil "${profile.name}"`,
+      message:
+        'As playlists e cenas deste perfil serão removidas, mas todas as faixas da Biblioteca compartilhada continuam salvas.',
+      confirmLabel: 'Excluir perfil',
+      danger: true,
+    });
     if (!confirmed) return;
 
     setError(null);
@@ -132,8 +138,11 @@ export const ProfileManagerModal: React.FC<Props> = ({
         const nextId = res.profiles[0]?.id || updated[0]?.id;
         if (nextId) onSelectProfile(nextId);
       }
+      toast(`Perfil "${profile.name}" excluído.`, 'success');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao excluir perfil.');
+      const msg = err instanceof Error ? err.message : 'Erro ao excluir perfil.';
+      setError(msg);
+      toast(msg, 'error');
     }
   };
 
