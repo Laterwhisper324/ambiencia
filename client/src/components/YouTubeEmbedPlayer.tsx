@@ -59,6 +59,8 @@ export interface YouTubePlayerHandle {
 interface Props {
   active: boolean;
   unlocked: boolean;
+  label?: string;
+  inline?: boolean;
   onEnded: () => void;
   onDurationChange: (durationSec: number) => void;
   onError?: (code: number, message: string) => void;
@@ -117,6 +119,8 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
     {
       active,
       unlocked,
+      label = 'Player YouTube',
+      inline = false,
       onEnded,
       onDurationChange,
       onError,
@@ -424,9 +428,38 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
 
     const isVisible = active && unlocked;
 
+    const frame = (
+      <div
+        className={`flex flex-col gap-2 transition-opacity duration-200 ${
+          isVisible
+            ? 'opacity-100 pointer-events-auto'
+            : 'w-0 h-0 overflow-hidden opacity-0 pointer-events-none'
+        }`}
+        aria-hidden={!isVisible}
+      >
+        {isVisible && (
+          <span className="text-xs text-ink-dim truncate">
+            {label}
+          </span>
+        )}
+        <div
+          className={`overflow-hidden rounded-sharp border border-border-default bg-bg-surface grayscale ${
+            isVisible ? 'w-[200px] h-[200px]' : 'w-0 h-0 border-0'
+          }`}
+          title={`${label} (YouTube IFrame API)`}
+        >
+          <div ref={wrapperRef} className="w-[200px] h-[200px]" />
+        </div>
+      </div>
+    );
+
+    if (inline) {
+      return frame;
+    }
+
     return (
       <aside
-        aria-label="Player embutido do YouTube"
+        aria-label={label}
         aria-hidden={!isVisible}
         className={`shrink-0 overflow-hidden bg-bg-base transition-opacity duration-200 ${
           isVisible
@@ -434,19 +467,7 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
             : 'w-0 h-0 p-0 border-0 opacity-0 pointer-events-none'
         }`}
       >
-        {isVisible && (
-          <span className="text-xs text-ink-dim">
-            Player YouTube
-          </span>
-        )}
-        <div
-          className={`overflow-hidden rounded-sharp border border-border-default bg-bg-surface grayscale ${
-            isVisible ? 'w-[200px] h-[200px]' : 'w-0 h-0 border-0'
-          }`}
-          title="Player Embutido Oficial do YouTube (IFrame API)"
-        >
-          <div ref={wrapperRef} className="w-[200px] h-[200px]" />
-        </div>
+        {frame}
       </aside>
     );
   }

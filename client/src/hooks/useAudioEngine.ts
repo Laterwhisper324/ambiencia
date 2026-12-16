@@ -44,6 +44,7 @@ export function useAudioEngine({
   const autoAdvanceLockRef = useRef<string | null>(null);
 
   const ambientAudioRef = useRef<HTMLAudioElement | null>(null);
+  const ambientYtPlayerRef = useRef<YouTubePlayerHandle | null>(null);
   const activeAmbientIdRef = useRef<string | null>(null);
   const ambientFadeTimerRef = useRef<number | null>(null);
 
@@ -159,38 +160,61 @@ export function useAudioEngine({
       const expectedPos = getExpectedPositionSec();
       const track = state.currentTrack;
 
-      // 1. Ambient Sound Layer with smooth fade
+      // 1. Ambient Sound Layer (supports BOTH local MP3/M4A AND YouTube library tracks in loop)
       const ambAudio = ambientAudioRef.current;
-      if (ambAudio) {
-        if (state.ambientTrack && state.ambientTrack.sourceType === 'mp3') {
-          const ambUrl = getTrackStreamUrl(state.ambientTrack.id);
-          const ambientChanged = activeAmbientIdRef.current !== state.ambientTrack.id;
+      const ambTrack = state.ambientTrack;
 
-          if (ambientChanged) {
-            cancelAmbientFade();
-            activeAmbientIdRef.current = state.ambientTrack.id;
-            ambAudio.src = ambUrl;
-            ambAudio.loop = true;
-            ambAudio.volume = 0;
-          }
-
-          if (state.ambientIsPlaying) {
-            if (ambAudio.paused || ambientChanged) {
-              ambAudio.volume = 0;
-              safePlayAudio(ambAudio);
-              fadeAmbientTo(ambAudio, () => effectiveAmbientVolRef.current, false);
-            } else if (ambientFadeTimerRef.current === null) {
-              ambAudio.volume = effectiveAmbientVolRef.current;
-            }
-          } else if (!ambAudio.paused) {
-            fadeAmbientTo(ambAudio, () => 0, true);
-          }
+      if (ambTrack && ambTrack.sourceType === 'youtube' && ambTrack.youtubeId) {
+        // Silence MP3 ambient element when switching to a YouTube ambient track
+        if (ambAudio && !ambAudio.paused) {
+          fadeAmbientTo(ambAudio, () => 0, true);
         } else {
-          activeAmbientIdRef.current = null;
-          if (!ambAudio.paused) {
-            fadeAmbientTo(ambAudio, () => 0, true);
+          cancelAmbientFade();
+        }
+        const ambientChanged = activeAmbientIdRef.current !== ambTrack.id;
+        activeAmbientIdRef.current = ambTrack.id;
+
+        ambientYtPlayerRef.current?.setVolume(effectiveAmbientVolRef.current);
+        ambientYtPlayerRef.current?.loadVideo(
+          ambTrack.youtubeId,
+          ambientChanged ? 0 : -1,
+          state.ambientIsPlaying
+        );
+      } else {
+        // Pause YouTube ambient player when ambient is MP3 or cleared
+        ambientYtPlayerRef.current?.pause();
+
+        if (ambAudio) {
+          if (ambTrack && ambTrack.sourceType === 'mp3') {
+            const ambUrl = getTrackStreamUrl(ambTrack.id);
+            const ambientChanged = activeAmbientIdRef.current !== ambTrack.id;
+
+            if (ambientChanged) {
+              cancelAmbientFade();
+              activeAmbientIdRef.current = ambTrack.id;
+              ambAudio.src = ambUrl;
+              ambAudio.loop = true;
+              ambAudio.volume = 0;
+            }
+
+            if (state.ambientIsPlaying) {
+              if (ambAudio.paused || ambientChanged) {
+                ambAudio.volume = 0;
+                safePlayAudio(ambAudio);
+                fadeAmbientTo(ambAudio, () => effectiveAmbientVolRef.current, false);
+              } else if (ambientFadeTimerRef.current === null) {
+                ambAudio.volume = effectiveAmbientVolRef.current;
+              }
+            } else if (!ambAudio.paused) {
+              fadeAmbientTo(ambAudio, () => 0, true);
+            }
           } else {
-            cancelAmbientFade();
+            activeAmbientIdRef.current = null;
+            if (!ambAudio.paused) {
+              fadeAmbientTo(ambAudio, () => 0, true);
+            } else {
+              cancelAmbientFade();
+            }
           }
         }
       }
@@ -442,6 +466,7 @@ export function useAudioEngine({
     deckBRef,
     activeDeckRef,
     ambientAudioRef,
+    ambientYtPlayerRef,
     ytPlayerRef,
     autoAdvanceLockRef,
     isCrossfading,

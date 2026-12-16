@@ -144,6 +144,8 @@ export const App: React.FC = () => {
   const [newPlaylistName, setNewPlaylistName] = useState<string>('');
   const [newPlaylistEmojiHint, setNewPlaylistEmojiHint] = useState<boolean>(false);
   const [creatingPlaylist, setCreatingPlaylist] = useState<boolean>(false);
+  const [ambientPickerOpen, setAmbientPickerOpen] = useState<boolean>(false);
+  const [ambientSearch, setAmbientSearch] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
   const [authModalOpen, setAuthModalOpen] = useState<boolean>(false);
   const [authStep, setAuthStep] = useState<'password' | 'profile'>('password');
@@ -227,12 +229,13 @@ export const App: React.FC = () => {
     setYtErrorNotice(null);
   }, []);
 
-  // Modular Audio Engine Hook (dual-deck crossfade, ambient fade, visibility resync)
+  // Modular Audio Engine Hook (dual-deck crossfade, ambient MP3+YouTube loop, visibility resync)
   const {
     deckARef,
     deckBRef,
     activeDeckRef,
     ambientAudioRef,
+    ambientYtPlayerRef,
     ytPlayerRef,
     autoAdvanceLockRef,
     isCrossfading,
@@ -1582,14 +1585,14 @@ export const App: React.FC = () => {
               </div>
             </div>
 
-            {/* Ambient Sound Layer Mixer */}
+            {/* Ambient Sound Layer Mixer (supports ALL library tracks: MP3 + YouTube in loop) */}
             <div className="divider-dotted pt-5 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <label
                   htmlFor="sidebar-ambient-select"
-                  className="text-xs font-semibold text-ink-muted flex items-center gap-1.5"
+                  className="text-xs font-semibold text-ink-muted flex items-center gap-1.5 whitespace-nowrap"
                 >
-                  <CloudRain className="w-3.5 h-3.5 text-ink-primary" strokeWidth={1.5} aria-hidden="true" />
+                  <CloudRain className="w-3.5 h-3.5 text-ink-primary shrink-0" strokeWidth={1.5} aria-hidden="true" />
                   <span>Camada ambiente</span>
                 </label>
                 <button
@@ -1602,7 +1605,7 @@ export const App: React.FC = () => {
                   }}
                   disabled={!roomState?.ambientTrack}
                   aria-pressed={Boolean(roomState?.ambientIsPlaying)}
-                  className={`ui-transition px-2.5 py-0.5 rounded-sharp border text-xs font-semibold ${
+                  className={`ui-transition px-2.5 py-0.5 rounded-sharp border text-xs font-semibold shrink-0 ${
                     roomState?.ambientIsPlaying
                       ? 'bg-accent text-accent-ink border-accent'
                       : 'bg-bg-surface text-ink-muted border-border-default hover:border-border-strong hover:text-ink-primary disabled:opacity-40'
@@ -1626,15 +1629,123 @@ export const App: React.FC = () => {
                 className="w-full rounded-sharp border border-border-default bg-bg-surface px-3 py-2 text-xs text-ink-primary focus:border-border-strong"
               >
                 <option value="">Nenhum som ambiente</option>
-                {tracks
-                  .filter((t) => t.sourceType === 'mp3')
-                  .map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.isAmbient ? '[Ambiente] ' : '[Áudio] '}
-                      {stripEmoji(t.title)}
-                    </option>
-                  ))}
+                {tracks.some((t) => t.isAmbient) && (
+                  <optgroup label="Sons ambiente">
+                    {tracks
+                      .filter((t) => t.isAmbient)
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {stripEmoji(t.title)} ({t.sourceType === 'youtube' ? 'YT' : 'MP3'})
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+                {tracks.some((t) => !t.isAmbient && t.sourceType === 'youtube') && (
+                  <optgroup label="Biblioteca · YouTube">
+                    {tracks
+                      .filter((t) => !t.isAmbient && t.sourceType === 'youtube')
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {stripEmoji(t.title)}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
+                {tracks.some((t) => !t.isAmbient && t.sourceType === 'mp3') && (
+                  <optgroup label="Biblioteca · Áudio local">
+                    {tracks
+                      .filter((t) => !t.isAmbient && t.sourceType === 'mp3')
+                      .map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {stripEmoji(t.title)}
+                        </option>
+                      ))}
+                  </optgroup>
+                )}
               </select>
+
+              <button
+                type="button"
+                onClick={() => setAmbientPickerOpen((v) => !v)}
+                aria-expanded={ambientPickerOpen}
+                className="btn-outline w-full justify-center py-1.5 text-xs"
+                title="Buscar qualquer música da biblioteca para a camada ambiente"
+              >
+                <Library className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                <span>{ambientPickerOpen ? 'Fechar busca da biblioteca' : 'Escolher música da biblioteca'}</span>
+              </button>
+
+              {ambientPickerOpen && (
+                <div className="rounded-sharp border border-border-default bg-bg-surface p-2.5 space-y-2">
+                  <div className="relative">
+                    <Search
+                      className="w-3.5 h-3.5 text-ink-dim absolute left-2.5 top-1/2 -translate-y-1/2"
+                      strokeWidth={1.5}
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Filtrar músicas da biblioteca para camada ambiente"
+                      value={ambientSearch}
+                      onChange={(e) => setAmbientSearch(e.target.value)}
+                      placeholder="Buscar música da biblioteca…"
+                      className="w-full rounded-sharp border border-border-default bg-bg-base pl-8 pr-2.5 py-1.5 text-xs text-ink-primary placeholder-ink-dim focus:border-border-strong"
+                      autoFocus
+                    />
+                  </div>
+                  <div className="max-h-44 overflow-y-auto divide-y divide-border-default rounded-sharp border border-border-default bg-bg-base">
+                    {tracks
+                      .filter((t) => {
+                        const q = ambientSearch.trim().toLowerCase();
+                        if (!q) return true;
+                        return (
+                          stripEmoji(t.title).toLowerCase().includes(q) ||
+                          t.tags.some((tg) => stripEmoji(tg).toLowerCase().includes(q))
+                        );
+                      })
+                      .slice(0, 40)
+                      .map((t) => {
+                        const isCurrentAmb = roomState?.ambientTrack?.id === t.id;
+                        const safeTitle = stripEmoji(t.title) || 'Faixa';
+                        return (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              ensureHostAudioUnlocked();
+                              sendHostCommand('set_ambient', {
+                                ambientTrackId: t.id,
+                                ambientIsPlaying: true,
+                              });
+                              setAmbientPickerOpen(false);
+                              setAmbientSearch('');
+                              toast(`"${safeTitle}" definida na camada ambiente.`, 'success');
+                            }}
+                            className={`ui-transition w-full px-2.5 py-2 text-left flex items-center justify-between gap-2 text-xs ${
+                              isCurrentAmb
+                                ? 'bg-accent text-accent-ink font-semibold'
+                                : 'text-ink-primary hover:bg-bg-surface-2'
+                            }`}
+                          >
+                            <span className="truncate">{safeTitle}</span>
+                            <span
+                              className={`shrink-0 text-xs ${
+                                isCurrentAmb ? 'text-accent-ink/80' : 'text-ink-dim'
+                              }`}
+                            >
+                              {t.sourceType === 'youtube' ? 'YT' : 'MP3'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    {tracks.length === 0 && (
+                      <p className="px-3 py-4 text-center text-xs text-ink-dim">
+                        Nenhuma música na biblioteca.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
 
               <div className="space-y-1.5 pt-1">
                 <div className="flex items-center justify-between text-xs text-ink-muted">
@@ -1794,9 +1905,24 @@ export const App: React.FC = () => {
               storageProvider={healthInfo?.storageProvider}
               ephemeralStorage={healthInfo?.ephemeralStorage}
               currentTrackId={roomState?.currentTrack?.id || null}
+              activeAmbientTrackId={roomState?.ambientTrack?.id || null}
               onPlayTrack={(track) => {
                 ensureHostAudioUnlocked();
                 sendHostCommand('set_track', { trackId: track.id });
+              }}
+              onSetAmbientTrack={(track) => {
+                ensureHostAudioUnlocked();
+                const isSame = roomState?.ambientTrack?.id === track.id;
+                sendHostCommand('set_ambient', {
+                  ambientTrackId: track.id,
+                  ambientIsPlaying: isSame ? !roomState?.ambientIsPlaying : true,
+                });
+                toast(
+                  isSame && roomState?.ambientIsPlaying
+                    ? `Camada ambiente pausada.`
+                    : `"${stripEmoji(track.title)}" definida na camada ambiente.`,
+                  'success'
+                );
               }}
               onRefreshData={refreshCatalog}
             />
@@ -1834,40 +1960,85 @@ export const App: React.FC = () => {
           )}
         </main>
 
-        {/* Coluna dedicada a direita para o Player YouTube (>=200x200px, sem sobrepor conteudo) */}
-        <YouTubeEmbedPlayer
-          ref={ytPlayerRef}
-          active={roomState?.currentTrack?.sourceType === 'youtube'}
-          unlocked={listenerUnlocked}
-          onEnded={() => {
-            if (isHost) sendHostCommand('next', { positionSec: 0 });
-          }}
-          onDurationChange={(d) => {
-            setYtDurationSec(d);
-            if (d > 0) {
-              lastPacketRef.current.durationSec = d;
-              const currentId = roomStateRef.current?.currentTrack?.id || null;
-              if (
-                isHostRef.current &&
-                currentId &&
-                reportedYtDurationTrackRef.current !== currentId
-              ) {
-                reportedYtDurationTrackRef.current = currentId;
-                sendHostCommand('sync_heartbeat', {
-                  positionSec: ytPlayerRef.current?.getCurrentTime() || 0,
-                  durationSec: Math.round(d),
-                });
-              }
-            }
-          }}
-          onError={handleYouTubeError}
-          onVisibilityResync={handleVisibilityResync}
-          onAutoplayBlocked={() => {
-            if (!isHostRef.current) {
-              handleAutoplayBlocked();
-            }
-          }}
-        />
+        {/* Coluna dedicada a direita para Players YouTube (principal e/ou ambiente, sem sobrepor conteudo) */}
+        {(() => {
+          const mainYtActive = roomState?.currentTrack?.sourceType === 'youtube';
+          const ambientYtActive =
+            roomState?.ambientTrack?.sourceType === 'youtube' &&
+            Boolean(roomState?.ambientIsPlaying);
+          const dockVisible = listenerUnlocked && (mainYtActive || ambientYtActive);
+
+          return (
+            <aside
+              aria-label="Players embutidos do YouTube"
+              aria-hidden={!dockVisible}
+              className={`shrink-0 overflow-y-auto bg-bg-base/90 transition-opacity duration-200 ${
+                dockVisible
+                  ? 'w-[240px] border-l border-border-default p-5 pb-32 flex flex-col justify-end gap-5 opacity-100 pointer-events-auto'
+                  : 'w-0 h-0 p-0 border-0 overflow-hidden opacity-0 pointer-events-none'
+              }`}
+            >
+              <YouTubeEmbedPlayer
+                ref={ytPlayerRef}
+                inline
+                label="Player YouTube"
+                active={Boolean(mainYtActive)}
+                unlocked={listenerUnlocked}
+                onEnded={() => {
+                  if (isHost) sendHostCommand('next', { positionSec: 0 });
+                }}
+                onDurationChange={(d) => {
+                  setYtDurationSec(d);
+                  if (d > 0) {
+                    lastPacketRef.current.durationSec = d;
+                    const currentId = roomStateRef.current?.currentTrack?.id || null;
+                    if (
+                      isHostRef.current &&
+                      currentId &&
+                      reportedYtDurationTrackRef.current !== currentId
+                    ) {
+                      reportedYtDurationTrackRef.current = currentId;
+                      sendHostCommand('sync_heartbeat', {
+                        positionSec: ytPlayerRef.current?.getCurrentTime() || 0,
+                        durationSec: Math.round(d),
+                      });
+                    }
+                  }
+                }}
+                onError={handleYouTubeError}
+                onVisibilityResync={handleVisibilityResync}
+                onAutoplayBlocked={() => {
+                  if (!isHostRef.current) {
+                    handleAutoplayBlocked();
+                  }
+                }}
+              />
+
+              <YouTubeEmbedPlayer
+                ref={ambientYtPlayerRef}
+                inline
+                label="Ambiente YouTube (loop)"
+                active={Boolean(ambientYtActive)}
+                unlocked={listenerUnlocked}
+                onEnded={() => {
+                  const st = roomStateRef.current;
+                  if (st?.ambientIsPlaying && st.ambientTrack?.youtubeId) {
+                    ambientYtPlayerRef.current?.loadVideo(st.ambientTrack.youtubeId, 0, true);
+                  }
+                }}
+                onDurationChange={() => {}}
+                onError={(_code, msg) => {
+                  setYtErrorNotice(`Aviso na camada ambiente (YouTube): ${msg}`);
+                }}
+                onAutoplayBlocked={() => {
+                  if (!isHostRef.current) {
+                    handleAutoplayBlocked();
+                  }
+                }}
+              />
+            </aside>
+          );
+        })()}
       </div>
 
       {/* Isolated Bottom Player Bar */}
@@ -1900,7 +2071,7 @@ export const App: React.FC = () => {
         open={sceneModalOpen}
         initialScene={editingScene}
         playlists={playlists}
-        ambientTracks={tracks.filter((t) => t.sourceType === 'mp3')}
+        ambientTracks={tracks}
         onClose={() => setSceneModalOpen(false)}
         onSave={async (payload) => {
           if (editingScene) {

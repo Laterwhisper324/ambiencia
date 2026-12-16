@@ -293,11 +293,39 @@ export const SceneModal: React.FC<SceneModalProps> = ({
               className="w-full rounded-sharp border border-border-default bg-bg-base px-3.5 py-2.5 text-sm text-ink-primary focus:border-border-strong"
             >
               <option value="">Sem som ambiente adicional</option>
-              {ambientTracks.map((tr) => (
-                <option key={tr.id} value={tr.id}>
-                  {stripEmoji(tr.title)} {tr.isAmbient ? '(Ambiente)' : ''}
-                </option>
-              ))}
+              {ambientTracks.some((t) => t.isAmbient) && (
+                <optgroup label="Sons ambiente">
+                  {ambientTracks
+                    .filter((t) => t.isAmbient)
+                    .map((tr) => (
+                      <option key={tr.id} value={tr.id}>
+                        {stripEmoji(tr.title)} ({tr.sourceType === 'youtube' ? 'YouTube' : 'MP3'})
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {ambientTracks.some((t) => !t.isAmbient && t.sourceType === 'youtube') && (
+                <optgroup label="Biblioteca · YouTube">
+                  {ambientTracks
+                    .filter((t) => !t.isAmbient && t.sourceType === 'youtube')
+                    .map((tr) => (
+                      <option key={tr.id} value={tr.id}>
+                        {stripEmoji(tr.title)}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
+              {ambientTracks.some((t) => !t.isAmbient && t.sourceType === 'mp3') && (
+                <optgroup label="Biblioteca · Áudio local">
+                  {ambientTracks
+                    .filter((t) => !t.isAmbient && t.sourceType === 'mp3')
+                    .map((tr) => (
+                      <option key={tr.id} value={tr.id}>
+                        {stripEmoji(tr.title)}
+                      </option>
+                    ))}
+                </optgroup>
+              )}
             </select>
 
             {ambientTrackId && (

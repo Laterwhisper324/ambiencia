@@ -32,7 +32,9 @@ interface Props {
   storageProvider?: 'local' | 's3';
   ephemeralStorage?: boolean;
   currentTrackId: string | null;
+  activeAmbientTrackId?: string | null;
   onPlayTrack: (track: Track) => void;
+  onSetAmbientTrack?: (track: Track) => void;
   onRefreshData: () => Promise<void>;
 }
 
@@ -66,7 +68,9 @@ export const LibraryView: React.FC<Props> = ({
   storageProvider = 'local',
   ephemeralStorage,
   currentTrackId,
+  activeAmbientTrackId,
   onPlayTrack,
+  onSetAmbientTrack,
   onRefreshData,
 }) => {
   const { confirm, toast } = useFeedback();
@@ -699,6 +703,30 @@ export const LibraryView: React.FC<Props> = ({
                       </>
                     ) : (
                       <>
+                        {onSetAmbientTrack && (
+                          <button
+                            type="button"
+                            onClick={() => onSetAmbientTrack(track)}
+                            aria-label={
+                              activeAmbientTrackId === track.id
+                                ? `${safeTitle} está ativa na camada ambiente`
+                                : `Colocar ${safeTitle} na camada ambiente em loop`
+                            }
+                            aria-pressed={activeAmbientTrackId === track.id}
+                            className={`ui-transition inline-flex items-center gap-1.5 rounded-sharp border px-2.5 py-1.5 text-xs ${
+                              activeAmbientTrackId === track.id
+                                ? 'bg-accent text-accent-ink border-accent font-semibold'
+                                : 'bg-transparent text-ink-primary border-border-default hover:border-border-strong hover:bg-bg-surface-2'
+                            }`}
+                            title="Usar esta música na camada ambiente em loop"
+                          >
+                            <CloudRain className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                            <span>
+                              {activeAmbientTrackId === track.id ? 'No ambiente' : 'Ambiente'}
+                            </span>
+                          </button>
+                        )}
+
                         <div className="relative">
                           <button
                             type="button"
