@@ -112,8 +112,8 @@ export interface ApplySnapshotResult {
 const persistedProfileSchema = z.object({
   id: z.string().min(1).max(120),
   name: z.string().min(1).max(60),
-  avatar: z.string().max(16).optional().default('🎭'),
-  color: z.string().max(32).optional().default('#cc001e'),
+  avatar: z.string().max(16).optional().default('user'),
+  color: z.string().max(32).optional().default('#ffffff'),
   description: z.string().max(250).optional().default(''),
   createdAt: z.string().optional(),
 });
@@ -144,8 +144,8 @@ const persistedSceneSchema = z.object({
   id: z.string().min(1).max(120),
   profileId: z.string().max(120).optional(),
   name: z.string().min(1).max(80),
-  emoji: z.string().max(16).optional().default('🎭'),
-  color: z.string().max(32).optional().default('#10b981'),
+  emoji: z.string().max(16).optional().default('spark'),
+  color: z.string().max(32).optional().default('#ffffff'),
   playlistId: z.string().nullable().optional().default(null),
   ambientTrackId: z.string().nullable().optional().default(null),
   ambientVolume: z.number().min(0).max(1).optional().default(0.35),
@@ -303,8 +303,8 @@ export function applyLibrarySnapshot(
           ? parsed.profiles.map((p) => ({
               id: p.id.trim(),
               name: p.name.trim().slice(0, 60),
-              avatar: (p.avatar || '🎭').trim().slice(0, 8) || '🎭',
-              color: (p.color || '#cc001e').trim().slice(0, 24) || '#cc001e',
+              avatar: (p.avatar || 'user').trim().slice(0, 8) || 'user',
+              color: (p.color || '#ffffff').trim().slice(0, 24) || '#ffffff',
               description: (p.description || '').trim().slice(0, 200),
               createdAt: p.createdAt || now,
             }))
@@ -491,8 +491,8 @@ export function applyLibrarySnapshot(
         if (existingSc) {
           updateSceneStmt.run(
             sc.name.trim().slice(0, 60),
-            (sc.emoji || '🎭').trim().slice(0, 8),
-            (sc.color || '#10b981').trim().slice(0, 24),
+            (sc.emoji || 'spark').trim().slice(0, 8),
+            (sc.color || '#ffffff').trim().slice(0, 24),
             validPlaylistId,
             validAmbientId,
             safeVolume,
@@ -505,8 +505,8 @@ export function applyLibrarySnapshot(
             sc.id,
             targetProfileId,
             sc.name.trim().slice(0, 60),
-            (sc.emoji || '🎭').trim().slice(0, 8),
-            (sc.color || '#10b981').trim().slice(0, 24),
+            (sc.emoji || 'spark').trim().slice(0, 8),
+            (sc.color || '#ffffff').trim().slice(0, 24),
             validPlaylistId,
             validAmbientId,
             safeVolume,

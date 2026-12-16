@@ -14,10 +14,14 @@ import {
   Music,
   AlertCircle,
   CheckCircle2,
+  AlertTriangle,
 } from 'lucide-react';
 import type { Playlist, Track } from '../types';
 import { api } from '../services/api';
 import { CloudBackupPanel } from './CloudBackupPanel';
+import { useFeedback } from './FeedbackContext';
+import { containsEmoji, stripEmoji, stripEmojiInput } from '../utils/icons';
+import { EqualizerBars } from './EqualizerBars';
 
 interface Props {
   tracks: Track[];
@@ -25,6 +29,8 @@ interface Props {
   activeProfileId: string;
   activeProfileName?: string;
   maxUploadMb: number;
+  storageProvider?: 'local' | 's3';
+  ephemeralStorage?: boolean;
   currentTrackId: string | null;
   onPlayTrack: (track: Track) => void;
   onRefreshData: () => Promise<void>;
@@ -57,10 +63,13 @@ export const LibraryView: React.FC<Props> = ({
   activeProfileId,
   activeProfileName,
   maxUploadMb,
+  storageProvider = 'local',
+  ephemeralStorage,
   currentTrackId,
   onPlayTrack,
   onRefreshData,
 }) => {
+  const { confirm, toast } = useFeedback();
   const [searchQuery, setSearchQuery] = useState('');
   const [filterType, setFilterType] = useState<'all' | 'mp3' | 'youtube' | 'ambient'>('all');
   const [selectedTag, setSelectedTag] = useState<string>('');
@@ -87,13 +96,15 @@ export const LibraryView: React.FC<Props> = ({
   const [editTitle, setEditTitle] = useState('');
   const [editTags, setEditTags] = useState('');
   const [editAmbient, setEditAmbient] = useState(false);
+  const [emojiStrippedHint, setEmojiStrippedHint] = useState(false);
 
   // Add to playlist dropdown
   const [addingToPlaylistTrackId, setAddingToPlaylistTrackId] = useState<string | null>(null);
 
-  const allTags = Array.from(
-    new Set(tracks.flatMap((t) => t.tags))
-  ).sort();
+  const showEphemeralUploadNotice = storageProvider === 'local' || Boolean(ephemeralStorage);
+  const safeProfileName = stripEmoji(activeProfileName) || 'atual';
+
+  const allTags = Array.from(new Set(tracks.flatMap((t) => t.tags))).sort();
 
   const filteredTracks = tracks.filter((t) => {
     if (filterType === 'mp3' && t.sourceType !== 'mp3') return false;
@@ -103,12 +114,21 @@ export const LibraryView: React.FC<Props> = ({
 
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase();
-      const matchTitle = t.title.toLowerCase().includes(q);
-      const matchTag = t.tags.some((tg) => tg.toLowerCase().includes(q));
+      const matchTitle = stripEmoji(t.title).toLowerCase().includes(q);
+      const matchTag = t.tags.some((tg) => stripEmoji(tg).toLowerCase().includes(q));
       return matchTitle || matchTag;
     }
     return true;
   });
+
+  const handleSafeInput = (raw: string, setter: (v: string) => void) => {
+    if (containsEmoji(raw)) {
+      setEmojiStrippedHint(true);
+      setter(stripEmojiInput(raw));
+    } else {
+      setter(raw);
+    }
+  };
 
   const handleFilesUpload = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -139,7 +159,7 @@ export const LibraryView: React.FC<Props> = ({
       const durationSec = await getAudioDurationFromFile(file);
       const tags = uploadTags
         .split(',')
-        .map((s) => s.trim())
+        .map((s) => stripEmoji(s))
         .filter(Boolean);
       const { track } = await api.uploadMp3(file, {
         tags,
@@ -148,7 +168,7 @@ export const LibraryView: React.FC<Props> = ({
       });
 
       await onRefreshData();
-      setSuccessMsg(`Faixa "${track.title}" enviada com sucesso!`);
+      setSuccessMsg(`Faixa "${stripEmoji(track.title)}" enviada com sucesso.`);
       if (fileInputRef.current) fileInputRef.current.value = '';
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erro ao fazer upload do arquivo.');
@@ -168,11 +188,12 @@ export const LibraryView: React.FC<Props> = ({
     try {
       const tags = ytTags
         .split(',')
-        .map((s) => s.trim())
+        .map((s) => stripEmoji(s))
         .filter(Boolean);
+      const cleanedTitle = stripEmoji(ytCustomTitle);
       const res = await api.addYouTubeTrack({
         url: ytUrl.trim(),
-        title: ytCustomTitle.trim() || undefined,
+        title: cleanedTitle || undefined,
         tags,
         profileId: activeProfileId,
       });
@@ -181,12 +202,12 @@ export const LibraryView: React.FC<Props> = ({
 
       if (res.isPlaylistImport && res.tracks) {
         setSuccessMsg(
-          `Playlist "${res.playlist?.name}" importada com sucesso com ${res.tracks.length} faixas!`
+          `Playlist "${stripEmoji(res.playlist?.name)}" importada no perfil ${safeProfileName} com ${res.tracks.length} faixas.`
         );
       } else if (res.track) {
-        setSuccessMsg(`Faixa do YouTube "${res.track.title}" adicionada!`);
+        setSuccessMsg(`Faixa do YouTube "${stripEmoji(res.track.title)}" adicionada.`);
       } else {
-        setSuccessMsg('Mídia importada com sucesso!');
+        setSuccessMsg('Mídia importada com sucesso.');
       }
 
       setYtUrl('');
@@ -200,40 +221,50 @@ export const LibraryView: React.FC<Props> = ({
 
   const startEditing = (track: Track) => {
     setEditingId(track.id);
-    setEditTitle(track.title);
-    setEditTags(track.tags.join(', '));
+    setEditTitle(stripEmoji(track.title));
+    setEditTags(track.tags.map((tg) => stripEmoji(tg)).join(', '));
     setEditAmbient(track.isAmbient);
+    setEmojiStrippedHint(false);
   };
 
   const saveEdit = async (trackId: string) => {
     try {
       const tags = editTags
         .split(',')
-        .map((s) => s.trim())
+        .map((s) => stripEmoji(s))
         .filter(Boolean);
       await api.updateTrack(trackId, {
-        title: editTitle.trim(),
+        title: stripEmoji(editTitle),
         tags,
         isAmbient: editAmbient,
       });
       await onRefreshData();
       setEditingId(null);
-      setSuccessMsg('Faixa atualizada com sucesso!');
+      setEmojiStrippedHint(false);
+      setSuccessMsg('Faixa atualizada com sucesso.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erro ao atualizar faixa.');
     }
   };
 
   const handleDeleteTrack = async (track: Track) => {
-    if (!window.confirm(`Deseja realmente remover a faixa "${track.title}" da biblioteca?`)) {
-      return;
-    }
+    const safeTitle = stripEmoji(track.title) || 'esta faixa';
+    const ok = await confirm({
+      title: 'Remover faixa da biblioteca',
+      message: `Deseja realmente remover a faixa "${safeTitle}" da biblioteca?`,
+      confirmLabel: 'Remover faixa',
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.deleteTrack(track.id);
       await onRefreshData();
-      setSuccessMsg(`Faixa "${track.title}" removida.`);
+      setSuccessMsg(`Faixa "${safeTitle}" removida.`);
+      toast(`Faixa "${safeTitle}" removida.`, 'success');
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao excluir faixa.');
+      const msg = err instanceof Error ? err.message : 'Erro ao excluir faixa.';
+      setErrorMsg(msg);
+      toast(msg, 'error');
     }
   };
 
@@ -242,42 +273,68 @@ export const LibraryView: React.FC<Props> = ({
       setAddingToPlaylistTrackId(null);
       await api.addTrackToPlaylist(playlistId, trackId);
       await onRefreshData();
-      setSuccessMsg('Faixa adicionada à playlist!');
+      setSuccessMsg('Faixa adicionada à playlist.');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Erro ao adicionar faixa na playlist.');
     }
   };
 
   return (
-    <div className="space-y-6">
-      {/* Feedback Alerts */}
+    <div className="space-y-8">
+      {/* Cabecalho */}
+      <div className="space-y-1.5">
+        <h1 className="font-display text-3xl xl:text-4xl uppercase tracking-wide text-ink-primary leading-none">
+          Biblioteca de Áudio
+        </h1>
+        <p className="text-sm text-ink-muted">
+          Envie arquivos MP3/M4A ou importe links e playlists do YouTube para usar em qualquer perfil de mestre.
+        </p>
+      </div>
+
+      {/* Alertas */}
       {errorMsg && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-[#cc001e]/40 bg-[#cc001e]/10 px-5 py-3.5 text-xs text-[#f0f4f5] animate-in fade-in">
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-sharp border border-dashed border-border-strong bg-bg-surface px-4 py-3 text-xs text-ink-primary"
+        >
           <div className="flex items-center gap-2.5">
-            <AlertCircle className="w-4 h-4 text-[#cc001e] shrink-0" />
+            <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
             <span>{errorMsg}</span>
           </div>
-          <button onClick={() => setErrorMsg(null)} className="taste-btn text-[#cbd5e1] hover:text-[#f0f4f5]">
-            <X className="w-4 h-4" />
+          <button
+            type="button"
+            onClick={() => setErrorMsg(null)}
+            aria-label="Dispensar mensagem de erro"
+            className="text-ink-muted hover:text-ink-primary"
+          >
+            <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       )}
 
       {successMsg && (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-5 py-3.5 text-xs text-emerald-200 animate-in fade-in">
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-sharp border border-border-strong bg-bg-surface px-4 py-3 text-xs text-ink-primary"
+        >
           <div className="flex items-center gap-2.5">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
             <span>{successMsg}</span>
           </div>
-          <button onClick={() => setSuccessMsg(null)} className="taste-btn text-emerald-300 hover:text-white">
-            <X className="w-4 h-4" />
+          <button
+            type="button"
+            onClick={() => setSuccessMsg(null)}
+            aria-label="Dispensar mensagem de sucesso"
+            className="text-ink-muted hover:text-ink-primary"
+          >
+            <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       )}
 
-      {/* Dual Ingestion Cards: MP3 Drag-and-Drop & YouTube Embed Link */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        {/* MP3 Upload Card */}
+      {/* Ingestao dupla: Upload MP3 + YouTube */}
+      <div className="grid grid-cols-2 gap-5">
+        {/* Upload MP3/M4A */}
         <div
           onDragOver={(e) => {
             e.preventDefault();
@@ -289,47 +346,62 @@ export const LibraryView: React.FC<Props> = ({
             setIsDragging(false);
             handleFilesUpload(e.dataTransfer.files);
           }}
-          className={`taste-card rounded-md border-2 border-dashed p-6 transition flex flex-col justify-between ${
+          className={`ui-transition rounded-sharp border border-dashed p-6 flex flex-col justify-between gap-4 ${
             isDragging
-              ? 'border-[#cc001e] bg-[#cc001e]/10 shadow-brand-glow-sm'
-              : 'border-[#2a2a33] bg-[#141417] hover:border-[#3d3d47]'
+              ? 'border-border-strong bg-bg-surface-2'
+              : 'border-border-default bg-bg-surface hover:border-border-strong'
           }`}
         >
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2.5 text-[#cc001e] font-bold text-sm">
-                <Upload className="w-4 h-4" />
-                <span>Upload de Áudio (MP3 / M4A)</span>
-              </div>
-              <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-[#0e0e0e] border border-[#2a2a33] text-[#cbd5e1]">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+                <Upload className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                <span>Upload de áudio (MP3 / M4A)</span>
+              </h2>
+              <span className="text-xs tabular-nums px-2 py-0.5 rounded-sharp bg-bg-base border border-border-default text-ink-muted">
                 Máx. {maxUploadMb} MB
               </span>
             </div>
-            <p className="text-xs text-[#cbd5e1] mb-5 leading-relaxed">
-              Arraste e solte seus arquivos de áudio aqui. Executado com streaming HTTP direto e suporte a crossfade duplo.
-            </p>
-          </div>
 
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center gap-3">
+            <p className="text-xs text-ink-muted leading-relaxed">
+              Arraste arquivos de áudio para cá. Reproduzidos com streaming HTTP direto e suporte a crossfade duplo.
+            </p>
+
+            {showEphemeralUploadNotice && (
+              <div className="rounded-sharp border border-dashed border-border-default bg-bg-base px-3 py-2 text-xs text-ink-muted flex items-start gap-2">
+                <AlertTriangle
+                  className="w-3.5 h-3.5 text-ink-primary shrink-0 mt-0.5"
+                  strokeWidth={1.5}
+                  aria-hidden="true"
+                />
+                <span>
+                  Armazenamento local temporário: arquivos enviados somem quando o servidor hiberna. Use links do YouTube ou configure S3/R2 para persistência.
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2.5 pt-1">
               <input
                 type="text"
+                aria-label="Tags iniciais do arquivo MP3"
                 value={uploadTags}
-                onChange={(e) => setUploadTags(e.target.value)}
-                placeholder="Tags (ex.: combate, taverna)"
-                className="flex-1 min-w-[140px] rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-3.5 py-2 text-xs text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none transition"
+                onChange={(e) => handleSafeInput(e.target.value, setUploadTags)}
+                placeholder="Tags (ex.: floresta, combate, épico)"
+                className="w-full rounded-sharp border border-border-default bg-bg-base px-3.5 py-2 text-xs text-ink-primary placeholder-ink-dim focus:border-border-strong"
               />
-              <label className="flex items-center gap-2 text-xs text-[#cbd5e1] cursor-pointer select-none">
+              <label className="flex items-center gap-2 text-xs text-ink-muted cursor-pointer">
                 <input
                   type="checkbox"
                   checked={uploadAsAmbient}
                   onChange={(e) => setUploadAsAmbient(e.target.checked)}
-                  className="rounded accent-[#cc001e]"
+                  className="rounded-sharp border-border-default bg-bg-base accent-white"
                 />
-                <span>Camada Ambiente (Loop)</span>
+                <span>Marcar como som ambiente em loop (chuva, vento, fogueira)</span>
               </label>
             </div>
+          </div>
 
+          <div className="pt-1">
             <input
               ref={fileInputRef}
               type="file"
@@ -341,329 +413,357 @@ export const LibraryView: React.FC<Props> = ({
               type="button"
               disabled={uploading}
               onClick={() => fileInputRef.current?.click()}
-              className="taste-btn w-full rounded-lg bg-[#f0f4f5] hover:bg-white text-[#0e0e0e] font-bold py-2.5 text-xs transition flex items-center justify-center gap-2 disabled:opacity-50 shadow-sm"
+              className="btn-outline w-full py-2.5 text-xs uppercase"
             >
-              <Upload className="w-4 h-4 text-[#0e0e0e]" />
-              {uploading ? 'Enviando e validando...' : 'Selecionar Arquivo do Computador'}
+              <Upload className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+              <span>{uploading ? 'Enviando arquivo...' : 'Selecionar arquivo de áudio'}</span>
             </button>
           </div>
         </div>
 
-        {/* YouTube Ingestion Card */}
+        {/* YouTube / YouTube Music */}
         <form
           onSubmit={handleAddYouTube}
-          className="taste-card rounded-md border border-[#2a2a33] bg-[#141417] p-6 flex flex-col justify-between space-y-4"
+          className="rounded-sharp border border-border-default bg-bg-surface p-6 flex flex-col justify-between gap-4"
         >
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <div className="flex items-center gap-2.5 text-[#cc001e] font-bold text-sm">
-                <Youtube className="w-4 h-4" />
-                <span>YouTube & YouTube Music</span>
-              </div>
-              <span className="text-[10px] font-mono rounded-full bg-[#cc001e]/15 text-[#cc001e] px-2.5 py-0.5 border border-[#cc001e]/30">
-                IFrame Sincronizado
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="flex items-center gap-2 text-sm font-semibold text-ink-primary">
+                <Youtube className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                <span>YouTube e YouTube Music</span>
+              </h2>
+              <span className="text-xs px-2 py-0.5 rounded-sharp bg-bg-base border border-border-default text-ink-muted">
+                IFrame API
               </span>
             </div>
-            <p className="text-xs text-[#cbd5e1] mb-4 leading-relaxed">
-              Cole o link de uma música ou playlist do YouTube/YT Music. O importador mapeia faixas e títulos automaticamente.
+            <p className="text-xs text-ink-muted leading-relaxed">
+              Cole um vídeo ou link de playlist inteira. Playlists são criadas automaticamente no perfil{' '}
+              <strong className="text-ink-primary font-medium">{safeProfileName}</strong>.
             </p>
 
-            <div className="space-y-2.5">
+            <div className="space-y-2.5 pt-1">
               <input
                 type="text"
+                aria-label="URL do vídeo ou playlist do YouTube"
                 value={ytUrl}
                 onChange={(e) => setYtUrl(e.target.value)}
-                placeholder="https://music.youtube.com/playlist?list=... ou https://youtu.be/..."
-                className="w-full rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-3.5 py-2 text-xs text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none transition"
+                placeholder="https://youtube.com/watch?v=... ou playlist?list=..."
+                className="w-full rounded-sharp border border-border-default bg-bg-base px-3.5 py-2 text-xs text-ink-primary placeholder-ink-dim focus:border-border-strong"
               />
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-2">
                 <input
                   type="text"
+                  aria-label="Título personalizado opcional"
                   value={ytCustomTitle}
-                  onChange={(e) => setYtCustomTitle(e.target.value)}
-                  placeholder="Nome customizado (opcional)"
-                  className="rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-3 py-2 text-xs text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none transition"
+                  onChange={(e) => handleSafeInput(e.target.value, setYtCustomTitle)}
+                  placeholder="Título opcional"
+                  className="rounded-sharp border border-border-default bg-bg-base px-3 py-2 text-xs text-ink-primary placeholder-ink-dim focus:border-border-strong"
                 />
                 <input
                   type="text"
+                  aria-label="Tags da faixa do YouTube"
                   value={ytTags}
-                  onChange={(e) => setYtTags(e.target.value)}
-                  placeholder="Tags (ex.: taverna, calmo)"
-                  className="rounded-lg border border-[#2a2a33] bg-[#0e0e0e] px-3 py-2 text-xs text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none transition"
+                  onChange={(e) => handleSafeInput(e.target.value, setYtTags)}
+                  placeholder="Tags (ex.: taverna)"
+                  className="rounded-sharp border border-border-default bg-bg-base px-3 py-2 text-xs text-ink-primary placeholder-ink-dim focus:border-border-strong"
                 />
               </div>
+              {emojiStrippedHint && (
+                <p className="text-xs text-ink-dim">
+                  Emojis não são suportados nos títulos/tags e foram removidos.
+                </p>
+              )}
             </div>
           </div>
 
           <button
             type="submit"
-            disabled={addingYt}
-            className="taste-btn w-full rounded-lg bg-[#cc001e] hover:bg-[#e00022] text-white font-bold py-2.5 text-xs transition flex items-center justify-center gap-2 shadow-brand-glow-sm disabled:opacity-50"
+            disabled={addingYt || !ytUrl.trim()}
+            className="btn-primary w-full py-2.5 text-xs uppercase"
           >
-            <Plus className="w-4 h-4" />
-            {addingYt ? 'Importando do YouTube...' : 'Adicionar Faixa ou Playlist'}
+            <Plus className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+            <span>{addingYt ? 'Importando...' : 'Adicionar link ou playlist'}</span>
           </button>
         </form>
       </div>
 
-      {/* Cloud Persistence (Upstash Redis) & Manual JSON Export/Import */}
+      {/* Painel de Backup na Nuvem e JSON */}
       <CloudBackupPanel onRefreshData={onRefreshData} />
 
-      {/* Search & Filter Controls */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 bg-[#141417] border border-[#2a2a33] rounded-md p-3">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-[#cbd5e1] absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Buscar por título ou tag..."
-            className="w-full rounded-lg border border-[#2a2a33] bg-[#0e0e0e] pl-9 pr-4 py-2 text-xs text-[#f0f4f5] placeholder-[#4f5660] focus:border-[#cc001e] focus:outline-none transition"
-          />
+      {/* Busca e filtros */}
+      <section className="divider-dotted pt-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[260px]">
+            <Search
+              className="w-4 h-4 text-ink-dim absolute left-3.5 top-1/2 -translate-y-1/2"
+              strokeWidth={1.5}
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              aria-label="Buscar faixas por nome ou tag"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Buscar faixas por título ou tag..."
+              className="w-full rounded-sharp border border-border-default bg-bg-surface pl-10 pr-4 py-2 text-xs text-ink-primary placeholder-ink-dim focus:border-border-strong"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {(
+              [
+                ['all', `Todas (${tracks.length})`],
+                ['mp3', 'MP3 / Local'],
+                ['youtube', 'YouTube'],
+                ['ambient', 'Ambiente'],
+              ] as const
+            ).map(([key, label]) => {
+              const active = filterType === key;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setFilterType(key)}
+                  aria-pressed={active}
+                  className={`ui-transition rounded-sharp border px-3 py-2 text-xs ${
+                    active
+                      ? 'bg-accent text-accent-ink border-accent font-semibold'
+                      : 'bg-bg-surface text-ink-muted border-border-default hover:border-border-strong hover:text-ink-primary'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              { id: 'all', label: 'Todas' },
-              { id: 'mp3', label: 'MP3 / M4A' },
-              { id: 'youtube', label: 'YouTube' },
-              { id: 'ambient', label: '🌧️ Ambiente' },
-            ] as const
-          ).map((tab) => (
+        {allTags.length > 0 && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Tag className="w-3.5 h-3.5 text-ink-dim mr-1" strokeWidth={1.5} aria-hidden="true" />
             <button
-              key={tab.id}
-              onClick={() => setFilterType(tab.id)}
-              className={`taste-btn px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                filterType === tab.id
-                  ? 'bg-[#cc001e] text-white shadow-brand-glow-sm'
-                  : 'bg-[#1a1a1f] text-[#cbd5e1] hover:text-[#f0f4f5] hover:bg-[#23232a]'
+              type="button"
+              onClick={() => setSelectedTag('')}
+              className={`ui-transition rounded-sharp border px-2.5 py-1 text-xs ${
+                selectedTag === ''
+                  ? 'bg-accent text-accent-ink border-accent font-semibold'
+                  : 'bg-bg-surface text-ink-muted border-border-default hover:border-border-strong hover:text-ink-primary'
               }`}
             >
-              {tab.label}
+              Todas as tags
             </button>
-          ))}
+            {allTags.map((tag) => {
+              const active = selectedTag === tag;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setSelectedTag(active ? '' : tag)}
+                  className={`ui-transition rounded-sharp border px-2.5 py-1 text-xs ${
+                    active
+                      ? 'bg-accent text-accent-ink border-accent font-semibold'
+                      : 'bg-bg-surface text-ink-muted border-border-default hover:border-border-strong hover:text-ink-primary'
+                  }`}
+                >
+                  #{stripEmoji(tag)}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
-          {allTags.length > 0 && (
-            <select
-              value={selectedTag}
-              onChange={(e) => setSelectedTag(e.target.value)}
-              className="rounded-md border border-[#2a2a33] bg-[#1a1a1f] px-3 py-1.5 text-xs text-[#cbd5e1] focus:border-[#cc001e] focus:outline-none"
-            >
-              <option value="">Todas as tags</option>
-              {allTags.map((tg) => (
-                <option key={tg} value={tg}>
-                  #{tg}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      </div>
+        {/* Lista de faixas */}
+        <div className="rounded-sharp border border-border-default bg-bg-surface divide-y divide-border-default">
+          {filteredTracks.length === 0 ? (
+            <div className="p-12 text-center space-y-2">
+              <Music className="w-7 h-7 text-ink-dim mx-auto" strokeWidth={1.5} aria-hidden="true" />
+              <p className="text-sm font-medium text-ink-primary">
+                Nenhuma faixa encontrada
+              </p>
+              <p className="text-xs text-ink-muted">
+                Ajuste o filtro acima ou importe uma nova faixa.
+              </p>
+            </div>
+          ) : (
+            filteredTracks.map((track) => {
+              const isPlayingThis = currentTrackId === track.id;
+              const isEditingThis = editingId === track.id;
+              const safeTitle = stripEmoji(track.title) || 'Faixa sem título';
 
-      {/* Track List */}
-      {filteredTracks.length === 0 ? (
-        <div className="rounded-md border border-[#2a2a33] bg-[#141417] p-12 text-center">
-          <Music className="w-8 h-8 text-[#4f5660] mx-auto mb-2" />
-          <p className="text-sm text-[#f0f4f5] font-semibold">Nenhuma faixa encontrada</p>
-          <p className="text-xs text-[#cbd5e1] mt-1">
-            Envie um arquivo MP3 ou importe uma trilha do YouTube nos painéis acima.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {filteredTracks.map((track) => {
-            const isCurrent = currentTrackId === track.id;
-            const isEditing = editingId === track.id;
-
-            return (
-              <div
-                key={track.id}
-                className={`taste-card rounded-lg border p-3 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                  isCurrent
-                    ? 'border-[#cc001e] bg-[#cc001e]/10 shadow-brand-glow-sm'
-                    : 'border-[#24242b] bg-[#141417] hover:border-[#383842]'
-                }`}
-              >
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  <button
-                    onClick={() => onPlayTrack(track)}
-                    className={`taste-btn w-9 h-9 rounded-md flex items-center justify-center shrink-0 transition ${
-                      isCurrent
-                        ? 'bg-[#cc001e] text-white shadow-brand-glow-sm'
-                        : 'bg-[#23232a] text-[#f0f4f5] hover:bg-[#cc001e] hover:text-white'
-                    }`}
-                    title="Tocar faixa agora"
-                  >
-                    <Play className="w-4 h-4 fill-current ml-0.5" />
-                  </button>
-
-                  {track.thumbnailUrl ? (
-                    <img
-                      src={track.thumbnailUrl}
-                      alt={track.title}
-                      className="w-12 h-9 object-cover rounded-lg border border-[#2a2a33] shrink-0"
-                    />
-                  ) : (
-                    <div className="w-12 h-9 rounded-lg bg-[#0e0e0e] border border-[#2a2a33] flex items-center justify-center shrink-0">
-                      {track.isAmbient ? (
-                        <CloudRain className="w-4 h-4 text-[#cbd5e1]" />
+              return (
+                <div
+                  key={track.id}
+                  className={`ui-transition px-4 py-3 flex items-center justify-between gap-4 ${
+                    isPlayingThis ? 'bg-bg-surface-2' : 'hover:bg-bg-surface-2'
+                  }`}
+                >
+                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => onPlayTrack(track)}
+                      aria-label={`Tocar faixa ${safeTitle}`}
+                      className={`ui-transition w-9 h-9 rounded-sharp border flex items-center justify-center shrink-0 ${
+                        isPlayingThis
+                          ? 'bg-accent text-accent-ink border-accent'
+                          : 'bg-bg-base text-ink-primary border-border-default hover:border-border-strong'
+                      }`}
+                      title="Tocar agora na sala"
+                    >
+                      {isPlayingThis ? (
+                        <EqualizerBars active={true} />
                       ) : (
-                        <Music className="w-4 h-4 text-[#cc001e]" />
+                        <Play className="w-3.5 h-3.5 ml-0.5" strokeWidth={1.5} aria-hidden="true" />
                       )}
-                    </div>
-                  )}
+                    </button>
 
-                  {isEditing ? (
-                    <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        value={editTitle}
-                        onChange={(e) => setEditTitle(e.target.value)}
-                        className="rounded-md border border-[#2a2a33] bg-[#0e0e0e] px-3 py-1.5 text-xs text-[#f0f4f5] focus:border-[#cc001e] focus:outline-none"
-                        placeholder="Título da faixa"
+                    {track.thumbnailUrl && (
+                      <img
+                        src={track.thumbnailUrl}
+                        alt=""
+                        className="w-12 h-9 rounded-sharp object-cover border border-border-default shrink-0 grayscale"
                       />
-                      <input
-                        type="text"
-                        value={editTags}
-                        onChange={(e) => setEditTags(e.target.value)}
-                        className="rounded-md border border-[#2a2a33] bg-[#0e0e0e] px-3 py-1.5 text-xs text-[#cbd5e1] focus:border-[#cc001e] focus:outline-none"
-                        placeholder="Tags (separadas por vírgula)"
-                      />
-                      <label className="flex items-center gap-2 text-xs text-[#cbd5e1] sm:col-span-2">
+                    )}
+
+                    {isEditingThis ? (
+                      <div className="flex-1 grid grid-cols-1 md:grid-cols-3 gap-2">
                         <input
-                          type="checkbox"
-                          checked={editAmbient}
-                          onChange={(e) => setEditAmbient(e.target.checked)}
-                          className="rounded accent-[#cc001e]"
+                          type="text"
+                          aria-label="Editar título da faixa"
+                          value={editTitle}
+                          onChange={(e) => handleSafeInput(e.target.value, setEditTitle)}
+                          className="rounded-sharp border border-border-default bg-bg-base px-2.5 py-1.5 text-xs text-ink-primary focus:border-border-strong"
                         />
-                        Disponível como Som Ambiente (Loop)
-                      </label>
-                    </div>
-                  ) : (
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-xs sm:text-sm text-[#f0f4f5] truncate">
-                          {track.title}
-                        </span>
-                        <span
-                          className={`text-[9px] font-mono uppercase px-2 py-0.5 rounded-full border ${
-                            track.sourceType === 'youtube'
-                              ? 'border-[#cc001e]/40 bg-[#cc001e]/15 text-[#cc001e]'
-                              : 'border-[#2a2a33] bg-[#0e0e0e] text-[#cbd5e1]'
-                          }`}
-                        >
-                          {track.sourceType === 'youtube'
-                            ? 'YouTube'
-                            : track.originalFilename?.toLowerCase().endsWith('.m4a') ||
-                              track.tags.includes('m4a')
-                            ? 'M4A'
-                            : 'MP3'}
-                        </span>
-                        {track.isAmbient && (
-                          <span className="text-[9px] font-mono uppercase px-2 py-0.5 rounded-full border border-blue-500/30 bg-blue-500/10 text-blue-300">
-                            Loop
-                          </span>
-                        )}
+                        <input
+                          type="text"
+                          aria-label="Editar tags da faixa"
+                          value={editTags}
+                          onChange={(e) => handleSafeInput(e.target.value, setEditTags)}
+                          placeholder="tags separadas por vírgula"
+                          className="rounded-sharp border border-border-default bg-bg-base px-2.5 py-1.5 text-xs text-ink-primary focus:border-border-strong"
+                        />
+                        <label className="flex items-center gap-2 text-xs text-ink-muted">
+                          <input
+                            type="checkbox"
+                            checked={editAmbient}
+                            onChange={(e) => setEditAmbient(e.target.checked)}
+                            className="accent-white"
+                          />
+                          <span>Som ambiente</span>
+                        </label>
                       </div>
-
-                      <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                        {track.tags.map((tg) => (
-                          <span
-                            key={tg}
-                            className="inline-flex items-center gap-0.5 text-[10px] text-[#cbd5e1] bg-[#0e0e0e] px-2 py-0.5 rounded-md border border-[#222228]"
-                          >
-                            <Tag className="w-2.5 h-2.5 text-[#5a5a66]" />
-                            {tg}
+                    ) : (
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-sm font-medium text-ink-primary truncate">
+                            {safeTitle}
                           </span>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Actions */}
-                <div className="flex items-center gap-1.5 self-end sm:self-center shrink-0">
-                  {isEditing ? (
-                    <>
-                      <button
-                        onClick={() => saveEdit(track.id)}
-                        className="taste-btn rounded-md bg-emerald-500/20 border border-emerald-500/40 p-1.5 text-emerald-300 hover:bg-emerald-500/30"
-                        title="Salvar"
-                      >
-                        <Check className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => setEditingId(null)}
-                        className="taste-btn rounded-md bg-[#23232a] p-1.5 text-[#cbd5e1] hover:text-[#f0f4f5]"
-                        title="Cancelar"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      {/* Add to Playlist menu */}
-                      <div className="relative">
-                        <button
-                          onClick={() =>
-                            setAddingToPlaylistTrackId(
-                              addingToPlaylistTrackId === track.id ? null : track.id
-                            )
-                          }
-                          className="taste-btn rounded-md border border-[#2a2a33] bg-[#1a1a1f] px-2.5 py-1.5 text-xs text-[#cbd5e1] hover:border-[#cc001e] hover:text-[#f0f4f5] flex items-center gap-1"
-                          title="Adicionar a uma playlist"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Playlist</span>
-                        </button>
-
-                        {addingToPlaylistTrackId === track.id && (
-                          <div className="absolute right-0 mt-1 w-56 rounded-lg border border-[#2a2a33] bg-[#141417] shadow-2xl py-1.5 z-30 animate-in fade-in">
-                            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-[#cbd5e1] border-b border-[#24242b] truncate">
-                              {activeProfileName ? `Playlists de ${activeProfileName}:` : 'Adicionar em:'}
-                            </div>
-                            {playlists.length === 0 ? (
-                              <div className="px-3 py-2 text-[11px] text-[#94a3b8]">
-                                Crie uma playlist para este perfil na barra lateral primeiro.
-                              </div>
-                            ) : (
-                              playlists.map((pl) => (
-                                <button
-                                  key={pl.id}
-                                  onClick={() => handleQuickAddToPlaylist(pl.id, track.id)}
-                                  className="taste-btn w-full text-left px-3 py-1.5 text-xs text-[#f0f4f5] hover:bg-[#cc001e]/20 hover:text-white truncate"
-                                >
-                                  {pl.name}
-                                </button>
-                              ))
-                            )}
+                          <span className="text-xs px-2 py-0.5 rounded-sharp border border-border-default text-ink-dim shrink-0">
+                            {track.sourceType === 'youtube' ? 'YouTube' : 'MP3'}
+                          </span>
+                          {track.isAmbient && (
+                            <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-sharp border border-border-default text-ink-muted shrink-0">
+                              <CloudRain className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
+                              Ambiente
+                            </span>
+                          )}
+                        </div>
+                        {track.tags.length > 0 && (
+                          <div className="text-xs text-ink-dim truncate mt-0.5">
+                            {track.tags.map((tg) => `#${stripEmoji(tg)}`).join('  ')}
                           </div>
                         )}
                       </div>
+                    )}
+                  </div>
 
-                      <button
-                        onClick={() => startEditing(track)}
-                        className="taste-btn rounded-md p-1.5 text-[#cbd5e1] hover:bg-[#23232a] hover:text-[#f0f4f5]"
-                        title="Renomear ou editar tags"
-                      >
-                        <Edit3 className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => handleDeleteTrack(track)}
-                        className="taste-btn rounded-md p-1.5 text-[#cbd5e1] hover:bg-[#cc001e]/20 hover:text-[#cc001e]"
-                        title="Excluir faixa"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </>
-                  )}
+                  {/* Acoes por faixa */}
+                  <div className="flex items-center gap-1.5 shrink-0 relative">
+                    {isEditingThis ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => saveEdit(track.id)}
+                          aria-label="Salvar alterações da faixa"
+                          className="btn-primary px-2.5 py-1.5 text-xs"
+                        >
+                          <Check className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          aria-label="Cancelar edição da faixa"
+                          className="btn-outline px-2.5 py-1.5 text-xs"
+                        >
+                          <X className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setAddingToPlaylistTrackId(
+                                addingToPlaylistTrackId === track.id ? null : track.id
+                              )
+                            }
+                            aria-label={`Adicionar ${safeTitle} a uma playlist`}
+                            className="btn-outline px-2.5 py-1.5 text-xs"
+                            title="Adicionar a uma playlist"
+                          >
+                            <Plus className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                            <span>Playlist</span>
+                          </button>
+                          {addingToPlaylistTrackId === track.id && (
+                            <div className="absolute right-0 mt-1.5 w-56 rounded-sharp border border-border-strong bg-bg-surface py-1 z-30">
+                              {playlists.length === 0 ? (
+                                <p className="px-3 py-2 text-xs text-ink-muted">
+                                  Nenhuma playlist neste perfil.
+                                </p>
+                              ) : (
+                                playlists.map((pl) => (
+                                  <button
+                                    key={pl.id}
+                                    type="button"
+                                    onClick={() => handleQuickAddToPlaylist(pl.id, track.id)}
+                                    className="ui-transition w-full text-left px-3 py-2 text-xs text-ink-primary hover:bg-accent hover:text-accent-ink truncate"
+                                  >
+                                    {stripEmoji(pl.name)}
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => startEditing(track)}
+                          aria-label={`Editar faixa ${safeTitle}`}
+                          className="ui-transition p-1.5 rounded-sharp text-ink-muted hover:text-ink-primary hover:bg-bg-base"
+                          title="Editar faixa"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTrack(track)}
+                          aria-label={`Remover faixa ${safeTitle}`}
+                          className="ui-transition p-1.5 rounded-sharp text-ink-muted hover:text-ink-primary hover:bg-bg-base"
+                          title="Remover faixa"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })
+          )}
         </div>
-      )}
+      </section>
     </div>
   );
 };

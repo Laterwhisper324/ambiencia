@@ -1,6 +1,17 @@
 export type TrackSourceType = 'mp3' | 'youtube';
 export type RepeatMode = 'none' | 'track' | 'playlist';
 
+export interface MasterProfile {
+  id: string;
+  name: string;
+  avatar: string;
+  color: string;
+  description: string;
+  playlistCount?: number;
+  sceneCount?: number;
+  createdAt: string;
+}
+
 export interface Track {
   id: string;
   title: string;
@@ -15,17 +26,6 @@ export interface Track {
   durationSec: number;
   tags: string[];
   isAmbient: boolean;
-  createdAt: string;
-}
-
-export interface MasterProfile {
-  id: string;
-  name: string;
-  avatar: string;
-  color: string;
-  description: string;
-  playlistCount?: number;
-  sceneCount?: number;
   createdAt: string;
 }
 
@@ -52,10 +52,19 @@ export interface SceneButton {
   createdAt: string;
 }
 
+export interface ActiveSceneSummary {
+  id: string;
+  name: string;
+  emoji: string;
+  color: string;
+}
+
 export interface RoomPlaybackState {
   code: string;
   name: string;
+  stateVersion: number;
   activeSceneId: string | null;
+  activeSceneSummary: ActiveSceneSummary | null;
   activePlaylistId: string | null;
   currentTrack: Track | null;
   queue: Track[];
@@ -71,5 +80,6 @@ export interface RoomPlaybackState {
   ambientTrack: Track | null;
   ambientIsPlaying: boolean;
   ambientVolume: number;
+  hostOnline: boolean;
   listenerCount: number;
 }

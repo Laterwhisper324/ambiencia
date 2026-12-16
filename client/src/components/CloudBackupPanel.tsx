@@ -10,12 +10,14 @@ import {
   X,
 } from 'lucide-react';
 import { api, type CloudSyncStatus } from '../services/api';
+import { useFeedback } from './FeedbackContext';
 
 interface Props {
   onRefreshData: () => Promise<void>;
 }
 
 export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
+  const { confirm } = useFeedback();
   const [status, setStatus] = useState<CloudSyncStatus | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -33,7 +35,7 @@ export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
       const res = await api.getBackupStatus();
       setStatus(res.status);
     } catch {
-      // Non-fatal; leave status as-is
+      // Non-fatal
     } finally {
       setLoadingStatus(false);
     }
@@ -99,14 +101,18 @@ export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (
-      importMode === 'replace' &&
-      !window.confirm(
-        'Modo SUBSTITUIR selecionado: isso substituirá todos os perfis, links, playlists e cenas atuais pelos dados deste arquivo JSON. Deseja continuar?'
-      )
-    ) {
-      if (fileInputRef.current) fileInputRef.current.value = '';
-      return;
+    if (importMode === 'replace') {
+      const ok = await confirm({
+        title: 'Substituir dados atuais pelo backup JSON',
+        message:
+          'Modo SUBSTITUIR selecionado: isso substituirá todos os perfis, links, playlists e cenas atuais pelos dados deste arquivo JSON. Deseja continuar?',
+        confirmLabel: 'Substituir tudo',
+        danger: true,
+      });
+      if (!ok) {
+        if (fileInputRef.current) fileInputRef.current.value = '';
+        return;
+      }
     }
 
     setFeedback(null);
@@ -124,7 +130,7 @@ export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
         text:
           `Backup importado (${importMode === 'replace' ? 'substituído' : 'mesclado'}): ` +
           `${r.profilesRestored} perfis, ${r.tracksRestored} links, ${r.playlistsRestored} playlists, ${r.scenesRestored} cenas` +
-          (res.syncedToCloud ? ' • salvo no Upstash Redis.' : '.'),
+          (res.syncedToCloud ? ' (salvo no Upstash Redis).' : '.'),
       });
     } catch (err) {
       setFeedback({
@@ -150,65 +156,63 @@ export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
     : null;
 
   return (
-    <div className="taste-card rounded-md border border-[#2a2a33] bg-[#141417] p-4 space-y-3">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex items-start sm:items-center gap-3 min-w-0">
-          <div
-            className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 ${
-              status?.enabled
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                : 'bg-[#0e0e0e] border-[#2a2a33] text-[#cbd5e1]'
-            }`}
-          >
+    <div className="rounded-sharp border border-border-default bg-bg-surface p-5 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5 min-w-0 flex-1">
+          <div className="w-9 h-9 rounded-sharp border border-border-default bg-bg-base flex items-center justify-center shrink-0 text-ink-primary">
             {status?.enabled ? (
-              <Cloud className="w-4 h-4" />
+              <Cloud className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
             ) : (
-              <CloudOff className="w-4 h-4" />
+              <CloudOff className="w-4 h-4 text-ink-muted" strokeWidth={1.5} aria-hidden="true" />
             )}
           </div>
 
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-xs font-bold text-[#f0f4f5]">
-                Persistência & Backup de Links
-              </span>
+          <div className="min-w-0 space-y-1">
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <h3 className="text-sm font-semibold text-ink-primary">
+                Persistência e backup de links
+              </h3>
               {status ? (
                 status.enabled ? (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    Upstash Redis Ativo
-                    {formattedLastSync ? ` • ${formattedLastSync}` : ''}
+                  <span className="inline-flex items-center gap-1.5 text-xs tabular-nums px-2 py-0.5 rounded-sharp bg-bg-base text-ink-primary border border-border-strong">
+                    <span className="w-1.5 h-1.5 rounded-full bg-ink-primary" aria-hidden="true" />
+                    Upstash Redis ativo{formattedLastSync ? ` (${formattedLastSync})` : ''}
                   </span>
                 ) : (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-300 border border-amber-500/30">
-                    Nuvem não configurada (use JSON manual)
+                  <span className="text-xs px-2 py-0.5 rounded-sharp bg-bg-base text-ink-muted border border-dashed border-border-default">
+                    Nuvem não configurada (backup JSON manual)
                   </span>
                 )
               ) : (
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#0e0e0e] text-[#cbd5e1] border border-[#2a2a33]">
+                <span className="text-xs px-2 py-0.5 rounded-sharp bg-bg-base text-ink-dim border border-border-default">
                   {loadingStatus ? 'Verificando...' : 'Backup'}
                 </span>
               )}
             </div>
 
-            <p className="text-[11px] text-[#cbd5e1] mt-0.5 leading-relaxed">
+            <p className="text-xs text-ink-muted leading-relaxed">
               {status?.enabled
-                ? `Perfis (${status.counts.profiles}), músicas por link (${status.counts.linkTracks}), playlists (${status.counts.playlists}) e cenas (${status.counts.scenes}) sincronizam automaticamente para sobreviver à hibernação do Render. Arquivos MP3/M4A locais não entram no backup.`
-                : 'Configure UPSTASH_REDIS_REST_URL e UPSTASH_REDIS_REST_TOKEN no Render para sincronização automática na nuvem, ou exporte/importe seu backup JSON abaixo.'}
+                ? `Perfis (${status.counts.profiles}), músicas por link (${status.counts.linkTracks}), playlists (${status.counts.playlists}) e cenas (${status.counts.scenes}) sincronizam automaticamente. Arquivos MP3/M4A locais não entram no backup.`
+                : 'Configure UPSTASH_REDIS_REST_URL e UPSTASH_REDIS_REST_TOKEN no Render para sincronização automática na nuvem, ou exporte e importe seu backup JSON.'}
             </p>
           </div>
         </div>
 
         {/* Actions */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           {status?.enabled && (
             <button
               type="button"
               disabled={syncing}
               onClick={handleForceSync}
-              className="taste-btn rounded-md border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-300 transition flex items-center gap-1.5 disabled:opacity-50"
+              className="btn-outline px-3 py-2 text-xs uppercase"
               title="Forçar sincronização imediata com Upstash Redis"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <RefreshCw
+                className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`}
+                strokeWidth={1.5}
+                aria-hidden="true"
+              />
               <span>{syncing ? 'Sincronizando...' : 'Sincronizar'}</span>
             </button>
           )}
@@ -217,24 +221,25 @@ export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
             type="button"
             disabled={exporting}
             onClick={handleExport}
-            className="taste-btn rounded-md border border-[#2a2a33] bg-[#1a1a1f] hover:border-[#cc001e] hover:text-white px-3 py-1.5 text-xs font-semibold text-[#f0f4f5] transition flex items-center gap-1.5 disabled:opacity-50"
+            className="btn-outline px-3 py-2 text-xs uppercase"
             title="Baixar arquivo .json com perfis, links, playlists e cenas"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
             <span>{exporting ? 'Exportando...' : 'Exportar JSON'}</span>
           </button>
 
-          <div className="flex items-center rounded-md border border-[#2a2a33] bg-[#0e0e0e] overflow-hidden">
+          <div className="flex items-center rounded-sharp border border-border-default bg-bg-base overflow-hidden">
             <select
+              aria-label="Modo de importação do backup JSON"
               value={importMode}
               onChange={(e) => setImportMode(e.target.value as 'merge' | 'replace')}
-              className="bg-transparent px-2 py-1.5 text-[11px] text-[#cbd5e1] focus:outline-none border-r border-[#2a2a33]"
+              className="bg-transparent px-2.5 py-2 text-xs text-ink-muted border-r border-border-default"
               title="Modo de importação do JSON"
             >
-              <option value="merge" className="bg-[#141417]">
+              <option value="merge" className="bg-bg-surface text-ink-primary">
                 Mesclar
               </option>
-              <option value="replace" className="bg-[#141417]">
+              <option value="replace" className="bg-bg-surface text-ink-primary">
                 Substituir
               </option>
             </select>
@@ -249,10 +254,10 @@ export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
               type="button"
               disabled={importing}
               onClick={() => fileInputRef.current?.click()}
-              className="taste-btn px-3 py-1.5 text-xs font-semibold text-[#f0f4f5] hover:bg-[#cc001e] hover:text-white transition flex items-center gap-1.5 disabled:opacity-50"
+              className="ui-transition px-3 py-2 text-xs uppercase font-medium text-ink-primary hover:bg-bg-surface-2 flex items-center gap-1.5 disabled:opacity-40"
               title="Restaurar perfis, links, playlists e cenas de um arquivo .json"
             >
-              <Upload className="w-3.5 h-3.5" />
+              <Upload className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
               <span>{importing ? 'Importando...' : 'Importar JSON'}</span>
             </button>
           </div>
@@ -260,34 +265,39 @@ export const CloudBackupPanel: React.FC<Props> = ({ onRefreshData }) => {
       </div>
 
       {status?.lastError && (
-        <div className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-md px-3 py-2 flex items-center gap-2">
-          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+        <div
+          role="alert"
+          className="text-xs text-ink-primary bg-bg-base border border-dashed border-border-strong rounded-sharp px-3.5 py-2.5 flex items-center gap-2"
+        >
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
           <span>Último aviso de sincronização: {status.lastError}</span>
         </div>
       )}
 
       {feedback && (
         <div
-          className={`flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
-            feedback.type === 'success'
-              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-              : 'border-[#cc001e]/40 bg-[#cc001e]/10 text-[#f0f4f5]'
+          role={feedback.type === 'error' ? 'alert' : 'status'}
+          className={`flex items-center justify-between gap-2 rounded-sharp px-3.5 py-2.5 text-xs bg-bg-base text-ink-primary border ${
+            feedback.type === 'error'
+              ? 'border-dashed border-border-strong'
+              : 'border-border-strong'
           }`}
         >
           <div className="flex items-center gap-2">
             {feedback.type === 'success' ? (
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
             ) : (
-              <AlertCircle className="w-3.5 h-3.5 text-[#cc001e] shrink-0" />
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
             )}
             <span>{feedback.text}</span>
           </div>
           <button
             type="button"
             onClick={() => setFeedback(null)}
-            className="text-current opacity-75 hover:opacity-100"
+            aria-label="Fechar aviso"
+            className="text-ink-muted hover:text-ink-primary"
           >
-            <X className="w-3.5 h-3.5" />
+            <X className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
       )}

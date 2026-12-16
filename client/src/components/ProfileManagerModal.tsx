@@ -1,9 +1,18 @@
-import React, { useState, useEffect } from 'react';
-import { X, Plus, Edit3, Trash2, Check, UserCog, ListMusic, Sparkles } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { X, Plus, Pencil, Trash2, Check, UserCog, AlertCircle } from 'lucide-react';
 import type { MasterProfile } from '../types';
 import { api } from '../services/api';
+import { useFeedback } from './FeedbackContext';
+import {
+  PROFILE_ICON_PRESETS,
+  ProfileIcon,
+  containsEmoji,
+  normalizeProfileIconKey,
+  stripEmoji,
+  stripEmojiInput,
+} from '../utils/icons';
 
-interface Props {
+interface ProfileManagerModalProps {
   open: boolean;
   profiles: MasterProfile[];
   activeProfileId: string;
@@ -12,23 +21,7 @@ interface Props {
   onClose: () => void;
 }
 
-const AVATAR_PRESETS = [
-  '👑', '🐉', '🧙', '⚔️', '🎲', '🦇', '🕯️', '🦊',
-  '💀', '🌙', '🛡️', '🎭', '🔮', '🦉', '🔥', '🧭',
-];
-
-const COLOR_PRESETS = [
-  '#cc001e',
-  '#f59e0b',
-  '#10b981',
-  '#2563eb',
-  '#8b5cf6',
-  '#ec4899',
-  '#06b6d4',
-  '#64748b',
-];
-
-export const ProfileManagerModal: React.FC<Props> = ({
+export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
   open,
   profiles,
   activeProfileId,
@@ -36,355 +29,426 @@ export const ProfileManagerModal: React.FC<Props> = ({
   onProfilesChanged,
   onClose,
 }) => {
-  const [formMode, setFormMode] = useState<'none' | 'create' | 'edit'>('none');
+  const { toast, confirm } = useFeedback();
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [isCreating, setIsCreating] = useState(false);
   const [name, setName] = useState('');
-  const [avatar, setAvatar] = useState('🧙');
-  const [color, setColor] = useState('#cc001e');
+  const [avatar, setAvatar] = useState('crown');
   const [description, setDescription] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [emojiStrippedHint, setEmojiStrippedHint] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    if (!open) {
-      setFormMode('none');
-      setEditingId(null);
-      setError(null);
-    }
-  }, [open]);
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === 'Tab' && dialogRef.current) {
+        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        );
+        if (focusables.length === 0) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 
-  const openCreateForm = () => {
-    setFormMode('create');
+  const startCreate = () => {
+    setIsCreating(true);
     setEditingId(null);
     setName('');
-    setAvatar('🧙');
-    setColor('#cc001e');
+    setAvatar('crown');
     setDescription('');
     setError(null);
+    setEmojiStrippedHint(false);
   };
 
-  const openEditForm = (profile: MasterProfile) => {
-    setFormMode('edit');
+  const startEdit = (profile: MasterProfile) => {
+    setIsCreating(false);
     setEditingId(profile.id);
-    setName(profile.name);
-    setAvatar(profile.avatar || '🎭');
-    setColor(profile.color || '#cc001e');
-    setDescription(profile.description || '');
+    setName(stripEmoji(profile.name));
+    setAvatar(normalizeProfileIconKey(profile.avatar));
+    setDescription(stripEmoji(profile.description || ''));
     setError(null);
+    setEmojiStrippedHint(false);
   };
 
-  const handleSaveForm = async (e: React.FormEvent) => {
+  const cancelForm = () => {
+    setIsCreating(false);
+    setEditingId(null);
+    setError(null);
+    setEmojiStrippedHint(false);
+  };
+
+  const handleSafeInput = (raw: string, setter: (v: string) => void) => {
+    if (containsEmoji(raw)) {
+      setEmojiStrippedHint(true);
+      setter(stripEmojiInput(raw));
+    } else {
+      setter(raw);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) {
-      setError('Informe o nome do mestre ou da campanha.');
+    const cleanedName = stripEmoji(name);
+    const cleanedDesc = stripEmoji(description);
+    if (!cleanedName) {
+      setError('Digite o nome do mestre ou da campanha.');
       return;
     }
 
     setSaving(true);
     setError(null);
     try {
-      if (formMode === 'create') {
+      if (editingId) {
+        await api.updateProfile(editingId, {
+          name: cleanedName,
+          avatar: avatar || 'user',
+          color: '#ffffff',
+          description: cleanedDesc,
+        });
+        await onProfilesChanged();
+        toast(`Perfil "${cleanedName}" atualizado.`, 'success');
+      } else {
         const { profile } = await api.createProfile({
-          name: name.trim(),
-          avatar,
-          color,
-          description: description.trim(),
+          name: cleanedName,
+          avatar: avatar || 'user',
+          color: '#ffffff',
+          description: cleanedDesc,
         });
         await onProfilesChanged();
         onSelectProfile(profile.id);
-        setFormMode('none');
-      } else if (formMode === 'edit' && editingId) {
-        await api.updateProfile(editingId, {
-          name: name.trim(),
-          avatar,
-          color,
-          description: description.trim(),
-        });
-        await onProfilesChanged();
-        setFormMode('none');
-        setEditingId(null);
+        toast(`Perfil "${cleanedName}" criado.`, 'success');
       }
+      cancelForm();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar perfil.');
+      setError(err instanceof Error ? err.message : 'Erro ao salvar perfil de mestre.');
     } finally {
       setSaving(false);
     }
   };
 
-  const handleDeleteProfile = async (profile: MasterProfile) => {
+  const handleDelete = async (profile: MasterProfile) => {
     if (profiles.length <= 1) return;
-    const confirmed = window.confirm(
-      `Excluir o perfil "${profile.name}"?\n\nAs playlists e cenas deste perfil serão removidas, mas todas as faixas da Biblioteca compartilhada continuam salvas.`
-    );
-    if (!confirmed) return;
+    const safeName = stripEmoji(profile.name) || 'este perfil';
+    const accepted = await confirm({
+      title: 'Excluir perfil de mestre',
+      message: `Tem certeza que deseja excluir o perfil "${safeName}"? Todas as playlists (${profile.playlistCount}) e cenas (${profile.sceneCount}) exclusivas deste perfil serão removidas. As faixas da Biblioteca permanecerão intactas.`,
+      confirmLabel: 'Excluir perfil',
+      danger: true,
+    });
+    if (!accepted) return;
 
+    setSaving(true);
     setError(null);
     try {
       const res = await api.deleteProfile(profile.id);
       const updated = await onProfilesChanged();
-      if (activeProfileId === profile.id) {
-        const nextId = res.profiles[0]?.id || updated[0]?.id;
-        if (nextId) onSelectProfile(nextId);
+      if (profile.id === activeProfileId) {
+        const fallback = updated[0]?.id || res.profiles[0]?.id;
+        if (fallback) onSelectProfile(fallback);
       }
+      if (editingId === profile.id) {
+        cancelForm();
+      }
+      toast(`Perfil "${safeName}" removido.`, 'info');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao excluir perfil.');
+    } finally {
+      setSaving(false);
     }
   };
 
+  const showForm = isCreating || Boolean(editingId);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4">
-      <div className="w-full max-w-2xl rounded-md border border-[#2a2a33] bg-[#141417] shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-200">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#24242b] px-6 py-4 bg-[#101013]">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center modal-scrim p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="profile-modal-title"
+        className="w-full max-w-2xl rounded-sharp border border-border-strong bg-bg-surface text-ink-primary overflow-hidden"
+      >
+        <div className="flex items-center justify-between border-b border-border-default px-6 py-4">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-md bg-[#cc001e]/15 border border-[#cc001e]/30 flex items-center justify-center text-[#cc001e]">
-              <UserCog className="w-4 h-4" />
-            </div>
+            <span className="w-9 h-9 rounded-sharp border border-border-default bg-bg-base flex items-center justify-center text-ink-primary">
+              <UserCog className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+            </span>
             <div>
-              <h2 className="font-sans text-base font-extrabold text-[#f0f4f5] tracking-tight">
+              <h2
+                id="profile-modal-title"
+                className="font-display text-xl uppercase tracking-wide text-ink-primary"
+              >
                 Perfis de Mestre
               </h2>
-              <p className="text-[11px] text-[#cbd5e1]">
-                Cada mestre possui suas próprias playlists e cenas. A biblioteca de áudios é compartilhada.
+              <p className="text-xs text-ink-muted">
+                Cada mestre possui suas próprias playlists e cenas, compartilhando a mesma Biblioteca.
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="taste-btn rounded-md p-2 text-[#cbd5e1] hover:text-[#f0f4f5] hover:bg-[#23232a]"
+            aria-label="Fechar gerenciador de perfis"
+            className="ui-transition rounded-sharp p-1.5 text-ink-muted hover:text-ink-primary hover:bg-bg-surface-2"
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
+        <div className="p-6 space-y-5 max-h-[82vh] overflow-y-auto">
           {error && (
-            <div className="rounded-lg border border-[#cc001e]/40 bg-[#cc001e]/10 px-4 py-2.5 text-xs text-[#f0f4f5]">
-              {error}
+            <div
+              role="alert"
+              className="rounded-sharp border border-dashed border-border-strong bg-bg-base px-4 py-2.5 text-xs text-ink-primary flex items-center gap-2"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              <span>{error}</span>
             </div>
           )}
 
-          {/* Create / Edit Profile Form */}
-          {formMode !== 'none' ? (
-            <form
-              onSubmit={handleSaveForm}
-              className="rounded-lg border border-[#2a2a33] bg-[#0e0e0e] p-5 space-y-4"
-            >
-              <div className="flex items-center justify-between border-b border-[#24242b] pb-3">
-                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#f0f4f5]">
-                  {formMode === 'create' ? 'Novo Perfil de Mestre' : 'Editar Perfil de Mestre'}
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setFormMode('none')}
-                  className="text-xs text-[#cbd5e1] hover:text-white"
-                >
-                  Voltar à lista
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] mb-1.5">
-                    Nome do Mestre / Campanha
-                  </label>
-                  <input
-                    type="text"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Ex.: Mestre Lucas — Ordem Paranormal"
-                    className="w-full rounded-lg border border-[#2a2a33] bg-[#141417] px-3.5 py-2 text-sm text-[#f0f4f5] placeholder-[#4f5660] focus:border-[#cc001e] focus:outline-none"
-                    autoFocus
-                    required
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] mb-1.5">
-                    Descrição (opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Ex.: Mesa de sábado, terror investigativo"
-                    className="w-full rounded-lg border border-[#2a2a33] bg-[#141417] px-3.5 py-2 text-sm text-[#f0f4f5] placeholder-[#4f5660] focus:border-[#cc001e] focus:outline-none"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] mb-1.5">
-                  Ícone / Avatar
-                </label>
-                <div className="flex flex-wrap gap-1.5">
-                  {AVATAR_PRESETS.map((em) => (
-                    <button
-                      key={em}
-                      type="button"
-                      onClick={() => setAvatar(em)}
-                      className={`taste-btn w-9 h-9 rounded-md flex items-center justify-center text-base border transition ${
-                        avatar === em
-                          ? 'bg-[#cc001e]/20 border-[#cc001e] scale-105'
-                          : 'bg-[#141417] border-[#2a2a33] hover:border-[#3d3d47]'
-                      }`}
-                    >
-                      {em}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-[#cbd5e1] mb-1.5">
-                  Cor do Perfil
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  {COLOR_PRESETS.map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      onClick={() => setColor(c)}
-                      className={`w-7 h-7 rounded-full border-2 transition ${
-                        color.toLowerCase() === c.toLowerCase()
-                          ? 'border-white scale-110 shadow-md'
-                          : 'border-white/20 opacity-80 hover:opacity-100'
-                      }`}
-                      style={{ backgroundColor: c }}
-                      title={c}
-                    />
-                  ))}
-                  <input
-                    type="color"
-                    value={color}
-                    onChange={(e) => setColor(e.target.value)}
-                    className="h-7 w-10 cursor-pointer rounded border border-[#2a2a33] bg-[#141417] p-0.5"
-                    title="Cor personalizada"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#24242b]">
-                <button
-                  type="button"
-                  onClick={() => setFormMode('none')}
-                  className="taste-btn rounded-lg border border-[#2a2a33] bg-[#1a1a1f] px-4 py-2 text-xs font-semibold text-[#cbd5e1] hover:text-white"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving}
-                  className="taste-btn inline-flex items-center gap-1.5 rounded-lg bg-[#cc001e] hover:bg-[#e00022] px-5 py-2 text-xs font-bold text-white shadow-brand-glow-sm disabled:opacity-50"
-                >
-                  <Check className="w-3.5 h-3.5" />
-                  {saving ? 'Salvando...' : formMode === 'create' ? 'Criar e Ativar' : 'Salvar'}
-                </button>
-              </div>
-            </form>
-          ) : (
+          {!showForm ? (
             <>
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold uppercase tracking-wider text-[#cbd5e1]">
-                  Perfis cadastrados ({profiles.length})
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-xs font-medium text-ink-muted">
+                  Perfis disponíveis ({profiles.length})
                 </span>
                 <button
-                  onClick={openCreateForm}
-                  className="taste-btn inline-flex items-center gap-1.5 rounded-lg bg-[#cc001e] hover:bg-[#e00022] px-4 py-2 text-xs font-bold text-white shadow-brand-glow-sm"
+                  type="button"
+                  onClick={startCreate}
+                  className="btn-primary px-3.5 py-2 text-xs uppercase"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  Novo Perfil de Mestre
+                  <Plus className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  Novo perfil
                 </button>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {profiles.map((profile) => {
-                  const isActive = profile.id === activeProfileId;
+                {profiles.map((prof) => {
+                  const isActive = prof.id === activeProfileId;
+                  const safeName = stripEmoji(prof.name) || 'Mestre';
+                  const safeDesc = stripEmoji(prof.description);
                   return (
                     <div
-                      key={profile.id}
-                      onClick={() => {
-                        onSelectProfile(profile.id);
-                        onClose();
-                      }}
-                      className={`taste-card group relative rounded-lg border-2 p-4 cursor-pointer transition flex flex-col justify-between gap-3 ${
+                      key={prof.id}
+                      className={`rounded-sharp border p-4 flex flex-col justify-between gap-3 ui-transition ${
                         isActive
-                          ? 'border-[#cc001e] bg-[#1b1417] shadow-brand-glow-sm'
-                          : 'border-[#24242b] bg-[#0e0e0e] hover:border-[#3d3d47] hover:bg-[#17171c]'
+                          ? 'border-border-strong bg-bg-surface-2'
+                          : 'border-border-default bg-bg-base hover:border-border-strong'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-3 min-w-0">
-                          <div
-                            className="w-11 h-11 rounded-lg flex items-center justify-center text-2xl shrink-0 border"
-                            style={{
-                              backgroundColor: `${profile.color || '#cc001e'}18`,
-                              borderColor: `${profile.color || '#cc001e'}55`,
-                            }}
-                          >
-                            {profile.avatar}
-                          </div>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <h3 className="text-sm font-extrabold text-[#f0f4f5] truncate">
-                                {profile.name}
-                              </h3>
-                              {isActive && (
-                                <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-[#cc001e] text-white shrink-0">
-                                  Ativo
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[11px] text-[#cbd5e1] line-clamp-1 mt-0.5">
-                              {profile.description || 'Playlists e cenas independentes'}
-                            </p>
-                          </div>
-                        </div>
-
-                        <div
-                          className="flex items-center gap-1 shrink-0"
-                          onClick={(e) => e.stopPropagation()}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectProfile(prof.id);
+                          onClose();
+                        }}
+                        className="flex items-start gap-3 text-left w-full"
+                      >
+                        <span
+                          className={`w-10 h-10 rounded-sharp flex items-center justify-center shrink-0 border ${
+                            isActive
+                              ? 'bg-accent text-accent-ink border-accent'
+                              : 'bg-bg-surface text-ink-primary border-border-default'
+                          }`}
                         >
+                          <ProfileIcon value={prof.avatar} className="w-4 h-4" />
+                        </span>
+                        <span className="min-w-0 flex-1 block">
+                          <span className="flex items-center gap-2">
+                            <span className="text-sm font-semibold text-ink-primary truncate">
+                              {safeName}
+                            </span>
+                            {isActive && (
+                              <span className="inline-flex items-center gap-1 rounded-sharp border border-border-strong bg-accent text-accent-ink px-1.5 py-0.5 text-xs font-semibold">
+                                <Check className="w-3 h-3" strokeWidth={1.75} aria-hidden="true" />
+                                Ativo
+                              </span>
+                            )}
+                          </span>
+                          {safeDesc && (
+                            <span className="block text-xs text-ink-muted line-clamp-2 mt-1">
+                              {safeDesc}
+                            </span>
+                          )}
+                          <span className="block text-xs tabular-nums text-ink-dim mt-2">
+                            {prof.playlistCount}{' '}
+                            {prof.playlistCount === 1 ? 'playlist' : 'playlists'} ·{' '}
+                            {prof.sceneCount} {prof.sceneCount === 1 ? 'cena' : 'cenas'}
+                          </span>
+                        </span>
+                      </button>
+
+                      <div className="divider-dotted pt-2.5 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectProfile(prof.id);
+                            onClose();
+                          }}
+                          className={
+                            isActive
+                              ? 'text-xs font-medium text-ink-dim cursor-default'
+                              : 'btn-link text-xs'
+                          }
+                        >
+                          {isActive ? 'Selecionado' : 'Usar perfil'}
+                        </button>
+                        <div className="flex items-center gap-1">
                           <button
-                            onClick={() => openEditForm(profile)}
-                            className="taste-btn p-1.5 rounded-md bg-[#141417] border border-[#2a2a33] text-[#cbd5e1] hover:text-white"
+                            type="button"
+                            onClick={() => startEdit(prof)}
+                            className="ui-transition p-1.5 rounded-sharp text-ink-muted hover:text-ink-primary hover:bg-bg-surface"
+                            aria-label={`Editar perfil ${safeName}`}
                             title="Editar perfil"
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
+                            <Pencil className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
                           </button>
-                          <button
-                            onClick={() => handleDeleteProfile(profile)}
-                            disabled={profiles.length <= 1}
-                            className="taste-btn p-1.5 rounded-md bg-[#141417] border border-[#2a2a33] text-[#cc001e] hover:bg-[#cc001e]/20 disabled:opacity-30 disabled:cursor-not-allowed"
-                            title={
-                              profiles.length <= 1
-                                ? 'É necessário manter ao menos um perfil'
-                                : 'Excluir perfil'
-                            }
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          {profiles.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(prof)}
+                              disabled={saving}
+                              className="ui-transition p-1.5 rounded-sharp text-ink-muted hover:text-ink-primary hover:bg-bg-surface disabled:opacity-40"
+                              aria-label={`Excluir perfil ${safeName}`}
+                              title="Excluir perfil"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                            </button>
+                          )}
                         </div>
-                      </div>
-
-                      <div className="flex items-center justify-between pt-2 border-t border-[#24242b]/80 text-[11px] font-mono text-[#cbd5e1]">
-                        <span className="inline-flex items-center gap-1">
-                          <ListMusic className="w-3 h-3 text-[#cc001e]" />
-                          {profile.playlistCount ?? 0}{' '}
-                          {(profile.playlistCount ?? 0) === 1 ? 'playlist' : 'playlists'}
-                        </span>
-                        <span className="inline-flex items-center gap-1">
-                          <Sparkles className="w-3 h-3 text-[#f59e0b]" />
-                          {profile.sceneCount ?? 0}{' '}
-                          {(profile.sceneCount ?? 0) === 1 ? 'cena' : 'cenas'}
-                        </span>
                       </div>
                     </div>
                   );
                 })}
               </div>
             </>
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-base uppercase tracking-wide text-ink-primary">
+                  {editingId ? 'Editar perfil de mestre' : 'Criar novo perfil de mestre'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={cancelForm}
+                  className="btn-link text-xs"
+                >
+                  Voltar para a lista
+                </button>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="profile-name-input"
+                  className="block text-xs font-medium text-ink-muted mb-1.5"
+                >
+                  Nome do mestre ou campanha
+                </label>
+                <input
+                  id="profile-name-input"
+                  type="text"
+                  value={name}
+                  onChange={(e) => handleSafeInput(e.target.value, setName)}
+                  placeholder="Ex.: Mestre Lucas, Campanha Curse of Strahd"
+                  maxLength={60}
+                  autoFocus
+                  className="w-full rounded-sharp border border-border-default bg-bg-base px-3.5 py-2.5 text-sm text-ink-primary placeholder-ink-dim focus:border-border-strong"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="profile-desc-input"
+                  className="block text-xs font-medium text-ink-muted mb-1.5"
+                >
+                  Descrição (opcional)
+                </label>
+                <input
+                  id="profile-desc-input"
+                  type="text"
+                  value={description}
+                  onChange={(e) => handleSafeInput(e.target.value, setDescription)}
+                  placeholder="Ex.: Mesa de sexta-feira, D&D 5e"
+                  maxLength={200}
+                  className="w-full rounded-sharp border border-border-default bg-bg-base px-3.5 py-2 text-sm text-ink-primary placeholder-ink-dim focus:border-border-strong"
+                />
+                {emojiStrippedHint && (
+                  <p className="mt-1.5 text-xs text-ink-dim">
+                    Emojis não são suportados no texto e foram removidos.
+                  </p>
+                )}
+              </div>
+
+              <div>
+                <span className="block text-xs font-medium text-ink-muted mb-2">
+                  Ícone do perfil
+                </span>
+                <div className="grid grid-cols-6 gap-1.5">
+                  {PROFILE_ICON_PRESETS.map(({ key, label, Icon }) => {
+                    const selected = avatar === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setAvatar(key)}
+                        aria-label={`Ícone ${label}`}
+                        aria-pressed={selected}
+                        title={label}
+                        className={`ui-transition h-10 rounded-sharp flex items-center justify-center border ${
+                          selected
+                            ? 'bg-accent text-accent-ink border-accent'
+                            : 'bg-bg-base text-ink-muted border-border-default hover:border-border-strong hover:text-ink-primary'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="divider-dotted pt-4 flex items-center justify-end gap-3">
+                <button
+                  type="button"
+                  onClick={cancelForm}
+                  className="btn-outline px-4 py-2 text-xs uppercase"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="btn-primary px-5 py-2 text-xs uppercase"
+                >
+                  {saving ? 'Salvando...' : editingId ? 'Salvar perfil' : 'Criar e ativar perfil'}
+                </button>
+              </div>
+            </form>
           )}
         </div>
       </div>

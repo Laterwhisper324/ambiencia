@@ -1,56 +1,46 @@
 import React from 'react';
+import { Pause, Play } from 'lucide-react';
 
 interface AnimatedPlayButtonProps {
   isPlaying: boolean;
-  onToggle: () => void;
-  title?: string;
   disabled?: boolean;
+  onClick: () => void;
+  size?: 'sm' | 'md' | 'lg';
+  title?: string;
 }
 
-/**
- * Animated Play/Pause button from Uiverse.io by MuhammadHasann (popular-seahorse-73),
- * adapted to the Ambiência carmine-red & obsidian palette.
- */
 export const AnimatedPlayButton: React.FC<AnimatedPlayButtonProps> = ({
   isPlaying,
-  onToggle,
-  title,
   disabled = false,
+  onClick,
+  size = 'md',
+  title,
 }) => {
+  const dimensionClass =
+    size === 'sm' ? 'w-9 h-9' : size === 'lg' ? 'w-12 h-12' : 'w-10 h-10';
+  const iconClass =
+    size === 'sm' ? 'w-4 h-4' : size === 'lg' ? 'w-5 h-5' : 'w-4 h-4';
+
+  const accessibleLabel =
+    title || (isPlaying ? 'Pausar reprodução' : 'Iniciar reprodução');
+
   return (
-    <div
-      className={`popular-seahorse-cont ${disabled ? 'opacity-50 pointer-events-none' : ''}`}
-      title={title || (isPlaying ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)')}
+    <button
+      type="button"
+      data-play-toggle="true"
+      data-playing={isPlaying ? 'true' : 'false'}
+      onClick={onClick}
+      disabled={disabled}
+      title={accessibleLabel}
+      aria-label={accessibleLabel}
+      aria-pressed={isPlaying}
+      className={`play-toggle-btn ${dimensionClass}`}
     >
-      <input
-        className="toggle-input"
-        id="popular-seahorse-play-toggle"
-        name="popular-seahorse-play-toggle"
-        type="checkbox"
-        checked={isPlaying}
-        onChange={(e) => {
-          e.stopPropagation();
-          onToggle();
-        }}
-        disabled={disabled}
-      />
-      <label
-        className="toggle-label"
-        htmlFor="popular-seahorse-play-toggle"
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === ' ' || e.key === 'Enter') {
-            e.preventDefault();
-            onToggle();
-          }
-        }}
-        aria-label={title || (isPlaying ? 'Pausar' : 'Reproduzir')}
-      >
-        <div className="cont-label-play">
-          <span className="label-play" />
-        </div>
-      </label>
-    </div>
+      {isPlaying ? (
+        <Pause className={iconClass} strokeWidth={1.75} aria-hidden="true" />
+      ) : (
+        <Play className={`${iconClass} ml-0.5`} strokeWidth={1.75} aria-hidden="true" />
+      )}
+    </button>
   );
 };

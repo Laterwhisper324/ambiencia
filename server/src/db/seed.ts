@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { db, DEFAULT_PROFILE_ID, ensureDefaultProfile, initSchema } from './database';
 import { hydrateFromCloudOnStartup } from './cloudPersistence';
 import { getStorageProvider } from '../storage/StorageProvider';
@@ -8,7 +9,14 @@ function ensureDefaultRoom(now: string): void {
   const defaultState: RoomPlaybackState = {
     code: 'AB12CD',
     name: 'Mesa Principal — Crônicas de Ambiência',
+    stateVersion: 1,
     activeSceneId: 'scene-floresta',
+    activeSceneSummary: {
+      id: 'scene-floresta',
+      name: 'Floresta',
+      emoji: 'trees',
+      color: '#ffffff',
+    },
     activePlaylistId: 'playlist-exploracao',
     currentTrack: null,
     queue: [],
@@ -24,13 +32,15 @@ function ensureDefaultRoom(now: string): void {
     ambientTrack: null,
     ambientIsPlaying: false,
     ambientVolume: 0.35,
+    hostOnline: false,
     listenerCount: 0,
   };
 
+  const randomToken = `tok_${crypto.randomBytes(18).toString('hex')}`;
   db.prepare(`
     INSERT OR IGNORE INTO rooms (code, name, host_token, state_json, created_at)
     VALUES (?, ?, ?, ?, ?)
-  `).run('AB12CD', defaultState.name, 'default-host-token-ab12cd', JSON.stringify(defaultState), now);
+  `).run('AB12CD', defaultState.name, randomToken, JSON.stringify(defaultState), now);
 }
 
 export async function ensureSeedData(): Promise<void> {
@@ -262,8 +272,8 @@ export async function ensureSeedData(): Promise<void> {
     {
       id: 'scene-floresta',
       name: 'Floresta',
-      emoji: '🌲',
-      color: '#10b981',
+      emoji: 'trees',
+      color: '#ffffff',
       playlistId: 'playlist-exploracao',
       ambientTrackId: 'track-amb-rain',
       ambientVolume: 0.25,
@@ -273,8 +283,8 @@ export async function ensureSeedData(): Promise<void> {
     {
       id: 'scene-batalha',
       name: 'Batalha',
-      emoji: '⚔️',
-      color: '#ef4444',
+      emoji: 'swords',
+      color: '#ffffff',
       playlistId: 'playlist-combate',
       ambientTrackId: null,
       ambientVolume: 0.3,
@@ -284,8 +294,8 @@ export async function ensureSeedData(): Promise<void> {
     {
       id: 'scene-taverna',
       name: 'Taverna',
-      emoji: '🏰',
-      color: '#f59e0b',
+      emoji: 'castle',
+      color: '#ffffff',
       playlistId: 'playlist-taverna',
       ambientTrackId: 'track-amb-fire',
       ambientVolume: 0.35,
@@ -295,8 +305,8 @@ export async function ensureSeedData(): Promise<void> {
     {
       id: 'scene-mar',
       name: 'Mar',
-      emoji: '🌊',
-      color: '#0ea5e9',
+      emoji: 'waves',
+      color: '#ffffff',
       playlistId: 'playlist-exploracao',
       ambientTrackId: 'track-amb-ocean',
       ambientVolume: 0.4,
@@ -306,8 +316,8 @@ export async function ensureSeedData(): Promise<void> {
     {
       id: 'scene-suspense',
       name: 'Suspense',
-      emoji: '🕯️',
-      color: '#8b5cf6',
+      emoji: 'flame',
+      color: '#ffffff',
       playlistId: 'playlist-combate',
       ambientTrackId: null,
       ambientVolume: 0.3,
@@ -317,8 +327,8 @@ export async function ensureSeedData(): Promise<void> {
     {
       id: 'scene-chuva',
       name: 'Chuva',
-      emoji: '🌧️',
-      color: '#64748b',
+      emoji: 'rain',
+      color: '#ffffff',
       playlistId: 'playlist-exploracao',
       ambientTrackId: 'track-amb-rain',
       ambientVolume: 0.55,

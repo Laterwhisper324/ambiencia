@@ -1,50 +1,70 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef } from 'react';
 
+/**
+ * Fundo monocromatico sutil com grade de pontos em --border.
+ * Respeita prefers-reduced-motion e ativa resposta discreta apenas em pointer: fine.
+ */
 export const InteractiveBackground: React.FC = () => {
-  const [coords, setCoords] = useState<{ x: number; y: number }>({ x: -1000, y: -1000 });
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    let animationFrameId: number;
+    const el = containerRef.current;
+    if (!el || typeof window === 'undefined') return;
+
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const hasFinePointer = window.matchMedia('(pointer: fine)').matches;
+    if (prefersReducedMotion || !hasFinePointer) {
+      return;
+    }
+
+    let rafId = 0;
+    let pendingX = -400;
+    let pendingY = -400;
+    let pendingActive = 0;
+
+    const flush = () => {
+      rafId = 0;
+      el.style.setProperty('--mouse-x', `${pendingX}px`);
+      el.style.setProperty('--mouse-y', `${pendingY}px`);
+      el.style.setProperty('--mouse-active', String(pendingActive));
+    };
+
+    const scheduleFlush = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(flush);
+      }
+    };
 
     const handleMouseMove = (e: MouseEvent) => {
-      cancelAnimationFrame(animationFrameId);
-      animationFrameId = requestAnimationFrame(() => {
-        setCoords({ x: e.clientX, y: e.clientY });
-      });
+      pendingX = e.clientX;
+      pendingY = e.clientY;
+      pendingActive = 1;
+      scheduleFlush();
+    };
+
+    const handleMouseLeave = () => {
+      pendingActive = 0;
+      scheduleFlush();
     };
 
     window.addEventListener('mousemove', handleMouseMove, { passive: true });
+    document.addEventListener('mouseleave', handleMouseLeave);
+
     return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
       window.removeEventListener('mousemove', handleMouseMove);
-      cancelAnimationFrame(animationFrameId);
+      document.removeEventListener('mouseleave', handleMouseLeave);
     };
   }, []);
 
   return (
     <div
-      className="fixed inset-0 pointer-events-none -z-10 overflow-hidden select-none"
+      ref={containerRef}
       aria-hidden="true"
-      style={{ zIndex: 0 }}
+      className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-bg-base"
     >
-      {/* Base Escannord Hard-Rabbit-4 Dark Dotted Pattern */}
-      <div className="absolute inset-0 escannord-dots-base" />
-
-      {/* Reactive Red Proximity Overlay (fades opacity outward from mouse center) */}
-      <div
-        className="absolute inset-0 escannord-dots-glow"
-        style={{
-          WebkitMaskImage: `radial-gradient(circle 260px at ${coords.x}px ${coords.y}px, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.75) 35%, rgba(0, 0, 0, 0.25) 70%, rgba(0, 0, 0, 0) 100%)`,
-          maskImage: `radial-gradient(circle 260px at ${coords.x}px ${coords.y}px, rgba(0, 0, 0, 1) 0%, rgba(0, 0, 0, 0.75) 35%, rgba(0, 0, 0, 0.25) 70%, rgba(0, 0, 0, 0) 100%)`,
-        }}
-      />
-
-      {/* Soft crimson ambient lighting follower */}
-      <div
-        className="absolute inset-0"
-        style={{
-          background: `radial-gradient(circle 320px at ${coords.x}px ${coords.y}px, rgba(204, 0, 30, 0.08), transparent 75%)`,
-        }}
-      />
+      <div className="absolute inset-0 mono-grid-dots opacity-40" />
+      <div className="absolute inset-0 mono-grid-pointer" />
     </div>
   );
 };

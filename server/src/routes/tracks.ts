@@ -143,7 +143,15 @@ tracksRouter.get('/', (req: Request, res: Response) => {
   const search = typeof req.query.search === 'string' ? req.query.search : undefined;
   const tag = typeof req.query.tag === 'string' ? req.query.tag : undefined;
   const tracks = getAllTracks(search, tag);
-  res.json({ tracks, maxUploadMb: config.maxUploadMb });
+  const ephemeralStorage =
+    config.storageProvider === 'local' &&
+    Boolean(process.env.RENDER || process.env.VERCEL || config.nodeEnv === 'production');
+  res.json({
+    tracks,
+    maxUploadMb: config.maxUploadMb,
+    storageProvider: config.storageProvider,
+    ephemeralStorage,
+  });
 });
 
 // GET /api/tracks/:id/stream (HTTP Streaming with Range Requests)

@@ -28,9 +28,9 @@ profilesRouter.post('/', requireHostAuth, (req: Request, res: Response) => {
   const now = new Date().toISOString();
   const safeName = name.trim().slice(0, 60);
   const safeAvatar =
-    typeof avatar === 'string' && avatar.trim() ? avatar.trim().slice(0, 8) : '🎭';
+    typeof avatar === 'string' && avatar.trim() ? avatar.trim().slice(0, 8) : 'user';
   const safeColor =
-    typeof color === 'string' && color.trim() ? color.trim().slice(0, 24) : '#cc001e';
+    typeof color === 'string' && color.trim() ? color.trim().slice(0, 24) : '#ffffff';
   const safeDesc =
     typeof description === 'string' ? description.trim().slice(0, 200) : '';
 

@@ -2,6 +2,13 @@ export type TrackSourceType = 'mp3' | 'youtube';
 export type RepeatMode = 'none' | 'track' | 'playlist';
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'disconnected';
 
+export interface ActiveSceneSummary {
+  id: string;
+  name: string;
+  emoji: string;
+  color: string;
+}
+
 export interface Track {
   id: string;
   title: string;
@@ -56,7 +63,9 @@ export interface SceneButton {
 export interface RoomPlaybackState {
   code: string;
   name: string;
+  stateVersion?: number;
   activeSceneId: string | null;
+  activeSceneSummary?: ActiveSceneSummary | null;
   activePlaylistId: string | null;
   currentTrack: Track | null;
   queue: Track[];
@@ -73,4 +82,5 @@ export interface RoomPlaybackState {
   ambientIsPlaying: boolean;
   ambientVolume: number;
   listenerCount: number;
+  hostOnline?: boolean;
 }

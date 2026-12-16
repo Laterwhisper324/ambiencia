@@ -1,5 +1,15 @@
 import type { MasterProfile, Playlist, RoomPlaybackState, SceneButton, Track } from '../types';
 
+export interface ServerHealthInfo {
+  status: string;
+  app: string;
+  storageProvider: 'local' | 's3';
+  ephemeralStorage?: boolean;
+  maxUploadMb: number;
+  cloudSync?: CloudSyncStatus;
+  serverTime: number;
+}
+
 export interface CloudSyncStatus {
   enabled: boolean;
   provider: 'upstash-redis' | 'none';
@@ -131,10 +141,25 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
   return headers;
 }
 
+export class ApiError extends Error {
+  status: number;
+  notFound: boolean;
+  constructor(message: string, status: number, notFound = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.notFound = notFound;
+  }
+}
+
 async function handleResponse<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Erro HTTP ${res.status}`);
+    throw new ApiError(
+      data.error || `Erro HTTP ${res.status}`,
+      res.status,
+      Boolean(data.notFound) || res.status === 404
+    );
   }
   return data as T;
 }
@@ -442,6 +467,11 @@ export const api = {
   },
 
   // Cloud Persistence & JSON Backup
+  async getHealth(): Promise<ServerHealthInfo> {
+    const res = await fetch(apiUrl('/api/health'));
+    return handleResponse(res);
+  },
+
   async getBackupStatus(): Promise<{ status: CloudSyncStatus }> {
     const res = await fetch(apiUrl('/api/backup/status'));
     return handleResponse(res);
