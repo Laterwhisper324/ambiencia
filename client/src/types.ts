@@ -1,6 +1,36 @@
 export type TrackSourceType = 'mp3' | 'youtube';
 export type RepeatMode = 'none' | 'track' | 'playlist';
 export type ConnectionStatus = 'connected' | 'reconnecting' | 'disconnected';
+export type TransportKind = 'websocket' | 'polling' | 'http';
+export type PulseKind = 'epico' | 'tenso' | 'imerso' | 'aplausos';
+
+export interface RoomPulseEvent {
+  id: string;
+  code: string;
+  kind: PulseKind;
+  sentAt: number;
+}
+
+export interface LatencySample {
+  ts: number;
+  rttMs: number;
+  offsetMs: number;
+}
+
+export interface ConnectionTelemetry {
+  samples: LatencySample[];
+  rttMs: number;
+  avgRttMs: number;
+  minRttMs: number;
+  maxRttMs: number;
+  jitterMs: number;
+  clockOffsetMs: number;
+  stabilityScore: number;
+  transport: TransportKind;
+  reconnectCount: number;
+  isOnline: boolean;
+  lastSyncAt: number | null;
+}
 
 export interface ActiveSceneSummary {
   id: string;

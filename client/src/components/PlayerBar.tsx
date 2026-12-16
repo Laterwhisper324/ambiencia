@@ -143,10 +143,12 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           setDisplayTimeSec(ytPos > 0 ? ytPos : expected);
         }
 
+        // Evita auto-advance falso em lives 24/7 do YouTube (DVR > 4h fica colado no final)
         if (
           isHost &&
           current.isPlaying &&
           ytDur > 5 &&
+          ytDur < 14400 &&
           ytPos >= ytDur - 1.5 &&
           autoAdvanceLockRef.current !== current.currentTrack.id
         ) {

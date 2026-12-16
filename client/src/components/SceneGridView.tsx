@@ -1,4 +1,5 @@
 import React from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   ArrowUpRight,
   CloudRain,
@@ -8,18 +9,32 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import type { Playlist, RoomPlaybackState, SceneButton, Track } from '../types';
+import type {
+  Playlist,
+  RoomPlaybackState,
+  RoomPulseEvent,
+  SceneButton,
+  Track,
+} from '../types';
 import { useFeedback } from './FeedbackContext';
 import { SceneIcon, stripEmoji } from '../utils/icons';
 import { EqualizerBars } from './EqualizerBars';
+import { OnboardingGuideCard } from './OnboardingGuideCard';
+import { getPulseMeta } from './AtmospherePulseBar';
+import { uiSounds } from '../utils/uiSounds';
 
 interface SceneGridViewProps {
+  roomCode: string;
   scenes: SceneButton[];
   playlists: Playlist[];
   tracks: Track[];
   roomState: RoomPlaybackState | null;
   activePlaylist: Playlist | null;
   isCrossfading: boolean;
+  recentPulses: RoomPulseEvent[];
+  onCopyShareLink: () => void;
+  onOpenCommandPalette: () => void;
+  onOpenTelemetry: () => void;
   onCreateScene: () => void;
   onEditScene: (scene: SceneButton) => void;
   onDeleteScene: (scene: SceneButton) => Promise<void>;
@@ -29,12 +44,17 @@ interface SceneGridViewProps {
 }
 
 export const SceneGridView: React.FC<SceneGridViewProps> = ({
+  roomCode,
   scenes,
   playlists,
   tracks,
   roomState,
   activePlaylist,
   isCrossfading,
+  recentPulses,
+  onCopyShareLink,
+  onOpenCommandPalette,
+  onOpenTelemetry,
   onCreateScene,
   onEditScene,
   onDeleteScene,
@@ -43,23 +63,76 @@ export const SceneGridView: React.FC<SceneGridViewProps> = ({
   onOpenPlaylistEditor,
 }) => {
   const { confirm, toast } = useFeedback();
+  const shouldReduceMotion = useReducedMotion();
+
+  const handleCardPointerMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.style.setProperty('--spot-x', `${Math.round(e.clientX - rect.left)}px`);
+    e.currentTarget.style.setProperty('--spot-y', `${Math.round(e.clientY - rect.top)}px`);
+  };
 
   return (
-    <div className="space-y-10">
+    <div className="space-y-8">
+      {/* Guia amigavel de 3 passos (Mobbin — dispensavel) */}
+      <OnboardingGuideCard
+        roomCode={roomCode}
+        onCopyShareLink={onCopyShareLink}
+        onOpenCommandPalette={onOpenCommandPalette}
+        onOpenTelemetry={onOpenTelemetry}
+      />
+
       {/* Cabecalho da secao de cenas */}
-      <div className="flex items-end justify-between gap-6">
+      <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="space-y-1.5">
-          <h1 className="font-display text-3xl xl:text-4xl uppercase tracking-wide text-ink-primary leading-none">
-            Botões de Cena
-          </h1>
+          <div className="flex items-center gap-3 flex-wrap">
+            <h1 className="font-display text-3xl xl:text-4xl uppercase tracking-wide text-ink-primary leading-none">
+              Botões de Cena
+            </h1>
+            {/* Reacoes silenciosas dos ouvintes chegando ao vivo */}
+            <div className="flex items-center gap-1.5 flex-wrap" aria-live="polite">
+              <AnimatePresence mode="popLayout">
+                {recentPulses.slice(-3).map((pulse) => {
+                  const { label, Icon } = getPulseMeta(pulse.kind);
+                  return (
+                    <motion.span
+                      key={pulse.id}
+                      initial={
+                        shouldReduceMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, scale: 0.92, y: 4 }
+                      }
+                      animate={
+                        shouldReduceMotion
+                          ? { opacity: 1 }
+                          : { opacity: 1, scale: 1, y: 0 }
+                      }
+                      exit={
+                        shouldReduceMotion
+                          ? { opacity: 0 }
+                          : { opacity: 0, scale: 0.94, y: -4 }
+                      }
+                      transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
+                      className="inline-flex items-center gap-1.5 rounded-sharp border border-border-strong bg-bg-surface-2 px-2.5 py-1 text-xs text-ink-primary"
+                    >
+                      <Icon className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
+                      <span>{label}</span>
+                    </motion.span>
+                  );
+                })}
+              </AnimatePresence>
+            </div>
+          </div>
           <p className="text-sm text-ink-muted">
-            Clique em uma cena ou pressione as teclas 1 a 9 para alternar a atmosfera. Use Espaço para pausar ou retomar.
+            Clique em uma cena ou pressione 1 a 9 para alternar a atmosfera. Use Espaço para pausar ou Ctrl+K para buscar.
           </p>
         </div>
 
         <button
           type="button"
-          onClick={onCreateScene}
+          onClick={() => {
+            uiSounds.tap();
+            onCreateScene();
+          }}
           className="btn-primary px-4 py-2.5 text-xs uppercase shrink-0"
         >
           <Plus className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
@@ -67,7 +140,7 @@ export const SceneGridView: React.FC<SceneGridViewProps> = ({
         </button>
       </div>
 
-      {/* Grade de pads de cena (ativo em inversao branco/preto) */}
+      {/* Grade de pads de cena (ativo em inversao branco/preto + spotlight ReactBits/Bencho) */}
       <div className="grid grid-cols-2 xl:grid-cols-3 gap-4">
         {scenes.map((scene) => {
           const isActive = roomState?.activeSceneId === scene.id;
@@ -81,14 +154,15 @@ export const SceneGridView: React.FC<SceneGridViewProps> = ({
           return (
             <div
               key={scene.id}
-              className={`group relative rounded-sharp border ui-transition ${
+              onMouseMove={!isActive ? handleCardPointerMove : undefined}
+              className={`group relative rounded-sharp border ui-transition scene-pad-press ${
                 isActive
                   ? 'bg-accent text-accent-ink border-accent'
-                  : 'bg-bg-surface text-ink-primary border-border-default hover:bg-bg-surface-2 hover:border-border-strong'
+                  : 'spotlight-card bg-bg-surface text-ink-primary border-border-default hover:bg-bg-surface-2 hover:border-border-strong'
               }`}
             >
               {/* Barra superior de utilidades: atalho numerico + acoes de edicao */}
-              <div className="flex items-center justify-between px-4 pt-3.5">
+              <div className="flex items-center justify-between px-4 pt-3.5 relative z-10">
                 <span
                   className={`font-display text-sm tabular-nums ${
                     isActive ? 'text-accent-ink' : 'text-ink-dim'
@@ -106,7 +180,10 @@ export const SceneGridView: React.FC<SceneGridViewProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => onEditScene(scene)}
+                    onClick={() => {
+                      uiSounds.tap();
+                      onEditScene(scene);
+                    }}
                     className={`ui-transition p-1.5 rounded-sharp ${
                       isActive
                         ? 'text-accent-ink/70 hover:text-accent-ink hover:bg-black/10'
@@ -153,9 +230,12 @@ export const SceneGridView: React.FC<SceneGridViewProps> = ({
               {/* Botao principal de disparo da cena */}
               <button
                 type="button"
-                onClick={() => onTriggerScene(scene.id)}
+                onClick={() => {
+                  uiSounds.sceneSwitch();
+                  onTriggerScene(scene.id);
+                }}
                 aria-pressed={isActive}
-                className="w-full text-left px-4 pt-4 pb-5 flex flex-col justify-between min-h-[124px]"
+                className="relative z-10 w-full text-left px-4 pt-4 pb-5 flex flex-col justify-between min-h-[124px]"
               >
                 <div className="flex items-center gap-3 mb-4">
                   <span
@@ -260,7 +340,10 @@ export const SceneGridView: React.FC<SceneGridViewProps> = ({
                 <button
                   key={`${tr.id}-${i}`}
                   type="button"
-                  onClick={() => onSelectTrack(tr.id)}
+                  onClick={() => {
+                    uiSounds.tap();
+                    onSelectTrack(tr.id);
+                  }}
                   className={`ui-transition w-full px-4 py-3 flex items-center justify-between gap-4 text-left ${
                     isCurrent
                       ? 'bg-accent text-accent-ink'

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { io, type Socket } from 'socket.io-client';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   Play,
   Plus,
@@ -20,13 +21,16 @@ import {
   X,
   ChevronDown,
   AlertTriangle,
+  Search,
 } from 'lucide-react';
 import type {
   ActiveSceneSummary,
   ConnectionStatus,
   MasterProfile,
   Playlist,
+  PulseKind,
   RoomPlaybackState,
+  RoomPulseEvent,
   SceneButton,
   Track,
 } from './types';
@@ -56,7 +60,11 @@ import { SceneGridView } from './components/SceneGridView';
 import { HostAuthModal } from './components/HostAuthModal';
 import { useFeedback } from './components/FeedbackContext';
 import { useAudioEngine } from './hooks/useAudioEngine';
+import { useConnectionTelemetry } from './hooks/useConnectionTelemetry';
+import { ConnectionBoardDrawer } from './components/ConnectionBoardDrawer';
+import { CommandPalette } from './components/CommandPalette';
 import { ProfileIcon, containsEmoji, stripEmoji, stripEmojiInput } from './utils/icons';
+import { uiSounds } from './utils/uiSounds';
 
 function parseInitialRoute(): { isListenerRoute: boolean; roomCode: string } {
   const path = window.location.pathname;
@@ -75,6 +83,7 @@ function parseInitialRoute(): { isListenerRoute: boolean; roomCode: string } {
 export const App: React.FC = () => {
   const initialRoute = parseInitialRoute();
   const { toast } = useFeedback();
+  const shouldReduceMotion = useReducedMotion();
 
   // Navigation & role state
   const [viewMode, setViewMode] = useState<'scenes' | 'library' | 'playlist' | 'listener'>(
@@ -109,7 +118,19 @@ export const App: React.FC = () => {
   const [connStatus, setConnStatus] = useState<ConnectionStatus>('disconnected');
   const [listenerCount, setListenerCount] = useState<number>(0);
   const [hostOnline, setHostOnline] = useState<boolean>(!initialRoute.isListenerRoute);
-  const [oneWayLatencySec, setOneWayLatencySec] = useState<number>(0);
+  const [recentPulses, setRecentPulses] = useState<RoomPulseEvent[]>([]);
+  const [telemetryOpen, setTelemetryOpen] = useState<boolean>(false);
+  const [commandOpen, setCommandOpen] = useState<boolean>(false);
+
+  const {
+    telemetry,
+    clockOffsetMsRef,
+    oneWayLatencySecRef,
+    hasSamplesRef,
+    recordSample: recordClockOffsetSample,
+    setTransport: setConnectionTransport,
+    recordReconnect,
+  } = useConnectionTelemetry();
 
   // Local playback & UI state
   const [localVolume, setLocalVolume] = useState<number>(1);
@@ -142,13 +163,11 @@ export const App: React.FC = () => {
 
   // Socket & Clock sync refs
   const socketRef = useRef<Socket | null>(null);
-  const oneWayLatencySecRef = useRef<number>(0);
-  const clockOffsetMsRef = useRef<number>(0);
-  const clockOffsetSamplesRef = useRef<number[]>([]);
   const lastStateVersionRef = useRef<number>(0);
   const reportedYtDurationTrackRef = useRef<string | null>(null);
   const ytConsecutiveErrorsRef = useRef<number>(0);
   const currentPositionGetterRef = useRef<() => number>(() => 0);
+  const triggerManualResyncRef = useRef<() => void>(() => {});
 
   const isHostRef = useRef<boolean>(isHost);
   const listenerUnlockedRef = useRef<boolean>(listenerUnlocked);
@@ -180,29 +199,12 @@ export const App: React.FC = () => {
     durationSec: 0,
   });
 
-  const recordClockOffsetSample = useCallback((clientSentAt: number, serverNow: number) => {
-    const receivedAt = Date.now();
-    const rttMs = Math.max(0, receivedAt - clientSentAt);
-    const oneWaySec = rttMs / 2000;
-    oneWayLatencySecRef.current = oneWaySec;
-    setOneWayLatencySec(oneWaySec);
-
-    const sampleOffsetMs = serverNow - (clientSentAt + rttMs / 2);
-    const samples = clockOffsetSamplesRef.current;
-    samples.push(sampleOffsetMs);
-    if (samples.length > 6) {
-      samples.shift();
-    }
-    const avg = samples.reduce((acc, v) => acc + v, 0) / samples.length;
-    clockOffsetMsRef.current = avg;
-  }, []);
-
   const getExpectedPositionSec = useCallback((): number => {
     const pkt = lastPacketRef.current;
     if (!pkt.isPlaying) {
       return Math.max(0, pkt.basePositionSec);
     }
-    const hasClockOffset = clockOffsetSamplesRef.current.length > 0 && pkt.serverUpdatedAtMs > 0;
+    const hasClockOffset = hasSamplesRef.current.length > 0 && pkt.serverUpdatedAtMs > 0;
     const elapsedSec = hasClockOffset
       ? Math.max(0, (Date.now() + clockOffsetMsRef.current - pkt.serverUpdatedAtMs) / 1000)
       : Math.max(0, (performance.now() - pkt.receivedPerfMs) / 1000) +
@@ -213,7 +215,7 @@ export const App: React.FC = () => {
       return Math.min(rawPos, Math.max(0, pkt.durationSec - 0.1));
     }
     return rawPos;
-  }, []);
+  }, [clockOffsetMsRef, hasSamplesRef, oneWayLatencySecRef]);
 
   const handleAutoplayBlocked = useCallback(() => {
     setAutoplayBlocked(true);
@@ -376,7 +378,7 @@ export const App: React.FC = () => {
     [applyPlaybackStateToEngines]
   );
 
-  // Send host command via Socket.IO when connected, or via HTTP REST fallback
+  // Send host command via Socket.IO with 3s ack timeout fallback to HTTP REST
   const sendHostCommand = useCallback(
     (
       action:
@@ -410,42 +412,134 @@ export const App: React.FC = () => {
         seekLocalImmediately(targetSec);
       }
 
-      if (socketRef.current?.connected) {
-        socketRef.current.emit('host:command', {
-          code: roomCode,
-          password: getStoredHostPassword(),
-          hostToken: getStoredHostToken(),
-          action,
-          ...extra,
-        });
+      const sendViaHttp = () => {
+        api
+          .sendRoomCommand(roomCode, { action, ...extra })
+          .then((res) => {
+            if (res.ok && res.state) {
+              setConnStatus('connected');
+              if (action !== 'sync_heartbeat') {
+                applyIncomingRoomState(res.state, isExplicitSeek);
+              }
+            }
+          })
+          .catch((err) => {
+            console.error('Erro ao enviar comando para a sala:', err);
+          });
+      };
+
+      const socket = socketRef.current;
+      if (socket?.connected) {
+        let settled = false;
+        const ackTimeout =
+          action === 'sync_heartbeat'
+            ? null
+            : window.setTimeout(() => {
+                if (!settled) {
+                  settled = true;
+                  sendViaHttp();
+                }
+              }, 3000);
+
+        socket.emit(
+          'host:command',
+          {
+            code: roomCode,
+            password: getStoredHostPassword(),
+            hostToken: getStoredHostToken(),
+            action,
+            ...extra,
+          },
+          (ackRes?: { ok?: boolean; error?: string; state?: RoomPlaybackState }) => {
+            if (settled) return;
+            settled = true;
+            if (ackTimeout) window.clearTimeout(ackTimeout);
+            if (ackRes?.ok && ackRes.state && action !== 'sync_heartbeat') {
+              applyIncomingRoomState(ackRes.state, isExplicitSeek);
+            }
+          }
+        );
         return;
       }
 
-      api
-        .sendRoomCommand(roomCode, { action, ...extra })
-        .then((res) => {
-          if (res.ok && res.state) {
-            setConnStatus('connected');
-            if (action !== 'sync_heartbeat') {
-              applyIncomingRoomState(res.state, isExplicitSeek);
-            }
-          }
-        })
-        .catch((err) => {
-          console.error('Erro ao enviar comando para a sala:', err);
-        });
+      sendViaHttp();
     },
-    [roomCode, applyIncomingRoomState, seekLocalImmediately]
+    [roomCode, applyIncomingRoomState, seekLocalImmediately, clockOffsetMsRef]
   );
 
-  // Connect Socket.IO + HTTP REST fallback with clock offset & clientId presence deduplication
+  // Send silent monochrome atmosphere pulse to the room
+  const handleSendRoomPulse = useCallback(
+    (kind: PulseKind) => {
+      if (socketRef.current?.connected) {
+        socketRef.current.emit('room:pulse', { code: roomCode, kind });
+      } else {
+        const localPulse: RoomPulseEvent = {
+          id: `local-${Date.now()}`,
+          code: roomCode,
+          kind,
+          sentAt: Date.now(),
+        };
+        setRecentPulses((prev) => [...prev.slice(-6), localPulse]);
+        window.setTimeout(() => {
+          setRecentPulses((prev) => prev.filter((p) => p.id !== localPulse.id));
+        }, 5200);
+      }
+    },
+    [roomCode]
+  );
+
+  const handlePingNow = useCallback(() => {
+    const socket = socketRef.current;
+    if (socket?.connected) {
+      socket.emit('clock:ping', { clientSentAt: Date.now() });
+    } else {
+      const startedAt = Date.now();
+      api
+        .getRoom(roomCode)
+        .then((res) => {
+          if (res.state?.serverNow) {
+            recordClockOffsetSample(startedAt, res.state.serverNow);
+          }
+        })
+        .catch(() => {});
+    }
+  }, [roomCode, recordClockOffsetSample]);
+
+  // Connect Socket.IO (infinite exponential backoff) + adaptive HTTP fallback + burst NTP sync
   useEffect(() => {
     let isDisposed = false;
     let initialAuthChecked = false;
+    let hasConnectedOnce = false;
+    let httpBackoffMs = 2500;
+    let httpTimer: number | null = null;
+    const burstTimers: number[] = [];
     lastStateVersionRef.current = 0;
     setRoomNotFoundError(null);
 
+    const clearBurstTimers = () => {
+      while (burstTimers.length > 0) {
+        const t = burstTimers.pop();
+        if (t !== undefined) window.clearTimeout(t);
+      }
+    };
+
+    const emitClockBurst = (sock: Socket) => {
+      clearBurstTimers();
+      [0, 350, 750].forEach((delay) => {
+        const id = window.setTimeout(() => {
+          if (!isDisposed && sock.connected) {
+            sock.emit('clock:ping', { clientSentAt: Date.now() });
+          }
+        }, delay);
+        burstTimers.push(id);
+      });
+    };
+
     const syncViaHttp = async () => {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setConnStatus('disconnected');
+        return;
+      }
       const startedAt = Date.now();
       try {
         const res = await api.getRoom(roomCode);
@@ -454,13 +548,13 @@ export const App: React.FC = () => {
         serverRespondedRef.current = true;
         setWakingServer(false);
         setRoomNotFoundError(null);
+        httpBackoffMs = 2500;
 
+        if (!socketRef.current?.connected) {
+          setConnectionTransport('http');
+        }
         if (res.state.serverNow) {
           recordClockOffsetSample(startedAt, res.state.serverNow);
-        } else {
-          const rttMs = Math.max(0, Date.now() - startedAt);
-          oneWayLatencySecRef.current = rttMs / 2000;
-          setOneWayLatencySec(rttMs / 2000);
         }
         setConnStatus('connected');
 
@@ -505,19 +599,32 @@ export const App: React.FC = () => {
           );
           return;
         }
+        httpBackoffMs = Math.min(10000, Math.round(httpBackoffMs * 1.6));
         if (!socketRef.current?.connected) {
-          setConnStatus('reconnecting');
+          setConnStatus(
+            typeof navigator !== 'undefined' && !navigator.onLine
+              ? 'disconnected'
+              : 'reconnecting'
+          );
         }
       }
     };
 
-    syncViaHttp();
+    const scheduleNextHttpPoll = () => {
+      if (isDisposed) return;
+      if (httpTimer !== null) window.clearTimeout(httpTimer);
+      const jitter = Math.round(Math.random() * 500);
+      httpTimer = window.setTimeout(async () => {
+        if (isDisposed) return;
+        if (!socketRef.current?.connected) {
+          await syncViaHttp();
+        }
+        scheduleNextHttpPoll();
+      }, httpBackoffMs + jitter);
+    };
 
-    const httpSyncInterval = window.setInterval(() => {
-      if (!socketRef.current?.connected) {
-        syncViaHttp();
-      }
-    }, 1500);
+    syncViaHttp();
+    scheduleNextHttpPoll();
 
     const isVercelDeployment =
       typeof window !== 'undefined' &&
@@ -526,9 +633,14 @@ export const App: React.FC = () => {
 
     if (isVercelDeployment) {
       socketRef.current = null;
+      setConnectionTransport('http');
+      triggerManualResyncRef.current = () => {
+        void syncViaHttp();
+      };
       return () => {
         isDisposed = true;
-        window.clearInterval(httpSyncInterval);
+        clearBurstTimers();
+        if (httpTimer !== null) window.clearTimeout(httpTimer);
       };
     }
 
@@ -536,10 +648,19 @@ export const App: React.FC = () => {
       path: '/socket.io',
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionAttempts: 10,
-      reconnectionDelay: 1500,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 1000,
+      reconnectionDelayMax: 10000,
+      randomizationFactor: 0.4,
+      timeout: 15000,
     });
     socketRef.current = socket;
+
+    const updateSocketTransport = () => {
+      const name = socket.io.engine?.transport?.name;
+      if (name === 'websocket') setConnectionTransport('websocket');
+      else if (name === 'polling') setConnectionTransport('polling');
+    };
 
     const joinCurrentRoom = () => {
       socket.emit(
@@ -588,8 +709,40 @@ export const App: React.FC = () => {
       serverRespondedRef.current = true;
       setWakingServer(false);
       setConnStatus('connected');
+      httpBackoffMs = 2500;
+      if (hasConnectedOnce) {
+        recordReconnect();
+      }
+      hasConnectedOnce = true;
+
+      updateSocketTransport();
+      socket.io.engine?.on('upgrade', () => {
+        updateSocketTransport();
+      });
+
       joinCurrentRoom();
-      socket.emit('clock:ping', { clientSentAt: Date.now() });
+      emitClockBurst(socket);
+    });
+
+    socket.on('disconnect', () => {
+      if (isDisposed) return;
+      setConnectionTransport('http');
+      setConnStatus(
+        typeof navigator !== 'undefined' && !navigator.onLine ? 'disconnected' : 'reconnecting'
+      );
+    });
+
+    socket.on('connect_error', () => {
+      if (isDisposed) return;
+      setConnStatus(
+        typeof navigator !== 'undefined' && !navigator.onLine ? 'disconnected' : 'reconnecting'
+      );
+    });
+
+    socket.io.on('reconnect_attempt', () => {
+      if (!isDisposed) {
+        setConnStatus('reconnecting');
+      }
     });
 
     socket.on('clock:pong', (payload: { clientSentAt: number; serverNow: number }) => {
@@ -612,19 +765,82 @@ export const App: React.FC = () => {
       applyIncomingRoomState(incoming, false);
     });
 
-    const pingInterval = window.setInterval(() => {
+    socket.on('room:pulse', (pulse: RoomPulseEvent) => {
+      if (pulse.code !== roomCode) return;
+      setRecentPulses((prev) => [...prev.slice(-6), pulse]);
+      window.setTimeout(() => {
+        setRecentPulses((prev) => prev.filter((p) => p.id !== pulse.id));
+      }, 5200);
+    });
+
+    const handleOnline = () => {
+      setConnStatus('reconnecting');
+      if (!socket.connected) {
+        socket.connect();
+      } else {
+        emitClockBurst(socket);
+        joinCurrentRoom();
+      }
+      void syncViaHttp();
+    };
+
+    const handleOffline = () => {
+      setConnStatus('disconnected');
+    };
+
+    const handleVisibilityChange = () => {
+      if (!document.hidden && !isDisposed) {
+        if (socket.connected) {
+          emitClockBurst(socket);
+          joinCurrentRoom();
+        } else {
+          socket.connect();
+          void syncViaHttp();
+        }
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+
+    triggerManualResyncRef.current = () => {
       if (socket.connected) {
+        emitClockBurst(socket);
+        joinCurrentRoom();
+      } else {
+        socket.connect();
+        void syncViaHttp();
+      }
+      if (roomStateRef.current) {
+        applyPlaybackStateToEngines(roomStateRef.current, false, true);
+      }
+    };
+
+    const pingInterval = window.setInterval(() => {
+      if (socket.connected && !document.hidden) {
         socket.emit('clock:ping', { clientSentAt: Date.now() });
       }
     }, 10000);
 
     return () => {
       isDisposed = true;
-      window.clearInterval(httpSyncInterval);
+      clearBurstTimers();
+      if (httpTimer !== null) window.clearTimeout(httpTimer);
       window.clearInterval(pingInterval);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       socket.disconnect();
     };
-  }, [roomCode, applyIncomingRoomState, recordClockOffsetSample]);
+  }, [
+    roomCode,
+    applyIncomingRoomState,
+    applyPlaybackStateToEngines,
+    recordClockOffsetSample,
+    setConnectionTransport,
+    recordReconnect,
+  ]);
 
   // Host periodic sync heartbeat every 5s while playing (reports durationSec for server auto-advance)
   useEffect(() => {
@@ -706,6 +922,18 @@ export const App: React.FC = () => {
     },
     [roomCode]
   );
+
+  // Global Ctrl+K / Cmd+K quick command palette (instant, no animation)
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, []);
 
   // Host keyboard shortcuts: 1..9 trigger scenes, Space toggles Play/Pause (even when focus is on a scene button)
   useEffect(() => {
@@ -967,70 +1195,68 @@ export const App: React.FC = () => {
             aria-label="Navegação principal"
             className="flex items-center gap-1 rounded-sharp bg-bg-surface p-1 border border-border-default shrink-0"
           >
-            {isHost && (
-              <>
+            {(
+              isHost
+                ? ([
+                    { id: 'scenes', label: 'Cenas', Icon: Sparkles },
+                    { id: 'playlist', label: 'Playlists', Icon: ListMusic },
+                    { id: 'library', label: 'Biblioteca', Icon: Library },
+                    { id: 'listener', label: 'Ouvinte', Icon: Headphones },
+                  ] as const)
+                : ([{ id: 'listener', label: 'Ouvinte', Icon: Headphones }] as const)
+            ).map(({ id, label, Icon }) => {
+              const active = viewMode === id;
+              return (
                 <button
+                  key={id}
                   type="button"
-                  onClick={() => setViewMode('scenes')}
-                  aria-current={viewMode === 'scenes' ? 'page' : undefined}
-                  className={`ui-transition whitespace-nowrap flex items-center gap-1.5 rounded-sharp px-2.5 xl:px-3 py-1.5 text-xs uppercase font-medium ${
-                    viewMode === 'scenes'
-                      ? 'bg-accent text-accent-ink font-semibold'
-                      : 'text-ink-muted hover:text-ink-primary hover:bg-bg-surface-2'
+                  onClick={() => {
+                    uiSounds.tap();
+                    setViewMode(id);
+                  }}
+                  aria-current={active ? 'page' : undefined}
+                  className={`relative whitespace-nowrap flex items-center gap-1.5 rounded-sharp px-2.5 xl:px-3 py-1.5 text-xs uppercase font-medium ui-transition ${
+                    active
+                      ? 'text-accent-ink font-semibold'
+                      : 'text-ink-muted hover:text-ink-primary'
                   }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                  <span>Cenas</span>
+                  {active && (
+                    <motion.span
+                      layoutId={shouldReduceMotion ? undefined : 'main-nav-pill'}
+                      transition={{ type: 'spring', duration: 0.3, bounce: 0.1 }}
+                      className="absolute inset-0 rounded-sharp bg-accent"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <Icon className="w-3.5 h-3.5 shrink-0 relative z-10" strokeWidth={1.5} aria-hidden="true" />
+                  <span className="relative z-10">{label}</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={() => setViewMode('playlist')}
-                  aria-current={viewMode === 'playlist' ? 'page' : undefined}
-                  className={`ui-transition whitespace-nowrap flex items-center gap-1.5 rounded-sharp px-2.5 xl:px-3 py-1.5 text-xs uppercase font-medium ${
-                    viewMode === 'playlist'
-                      ? 'bg-accent text-accent-ink font-semibold'
-                      : 'text-ink-muted hover:text-ink-primary hover:bg-bg-surface-2'
-                  }`}
-                >
-                  <ListMusic className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                  <span>Playlists</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setViewMode('library')}
-                  aria-current={viewMode === 'library' ? 'page' : undefined}
-                  className={`ui-transition whitespace-nowrap flex items-center gap-1.5 rounded-sharp px-2.5 xl:px-3 py-1.5 text-xs uppercase font-medium ${
-                    viewMode === 'library'
-                      ? 'bg-accent text-accent-ink font-semibold'
-                      : 'text-ink-muted hover:text-ink-primary hover:bg-bg-surface-2'
-                  }`}
-                >
-                  <Library className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-                  <span>Biblioteca</span>
-                </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setViewMode('listener')}
-              aria-current={viewMode === 'listener' ? 'page' : undefined}
-              className={`ui-transition whitespace-nowrap flex items-center gap-1.5 rounded-sharp px-2.5 xl:px-3 py-1.5 text-xs uppercase font-medium ${
-                viewMode === 'listener'
-                  ? 'bg-accent text-accent-ink font-semibold'
-                  : 'text-ink-muted hover:text-ink-primary hover:bg-bg-surface-2'
-              }`}
-            >
-              <Headphones className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
-              <span>Ouvinte</span>
-            </button>
+              );
+            })}
           </nav>
 
           <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
-            <div
-              className={`inline-flex items-center gap-1.5 rounded-sharp px-2.5 py-1.5 text-xs border whitespace-nowrap shrink-0 bg-bg-surface text-ink-primary ${
+            <button
+              type="button"
+              onClick={() => setCommandOpen(true)}
+              className="btn-outline px-2 py-1.5 text-xs whitespace-nowrap shrink-0"
+              title="Busca rápida de cenas, playlists e comandos (Ctrl+K)"
+              aria-label="Abrir busca rápida (Ctrl+K)"
+            >
+              <Search className="w-3.5 h-3.5 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+              <span className="hidden 2xl:inline text-ink-dim">Ctrl+K</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                uiSounds.tap();
+                setTelemetryOpen(true);
+              }}
+              aria-label="Abrir painel de conectividade e telemetria da sala"
+              title={`Estabilidade ${telemetry.stabilityScore}% · ${telemetry.rttMs} ms (clique para abrir o gráfico de latência)`}
+              className={`ui-transition inline-flex items-center gap-1.5 rounded-sharp px-2.5 py-1.5 text-xs border whitespace-nowrap shrink-0 bg-bg-surface text-ink-primary hover:border-border-strong ${
                 connStatus === 'connected'
                   ? 'border-border-default'
                   : 'border-dashed border-border-strong'
@@ -1043,14 +1269,16 @@ export const App: React.FC = () => {
               ) : (
                 <WifiOff className="w-3.5 h-3.5 shrink-0 text-ink-muted" strokeWidth={1.5} aria-hidden="true" />
               )}
-              <span className="hidden xl:inline">
+              <span className="hidden xl:inline tabular-nums">
                 {connStatus === 'connected'
-                  ? 'Sincronizado'
+                  ? telemetry.rttMs > 0
+                    ? `${telemetry.rttMs} ms`
+                    : 'Sincronizado'
                   : connStatus === 'reconnecting'
-                  ? 'Reconectando...'
-                  : 'Desconectado'}
+                  ? 'Reconectando…'
+                  : 'Offline'}
               </span>
-            </div>
+            </button>
 
             <div
               className="inline-flex items-center gap-1.5 rounded-sharp border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-ink-primary whitespace-nowrap shrink-0 tabular-nums"
@@ -1483,12 +1711,17 @@ export const App: React.FC = () => {
             </div>
           ) : viewMode === 'scenes' && isHost ? (
             <SceneGridView
+              roomCode={roomCode}
               scenes={scenes}
               playlists={playlists}
               tracks={tracks}
               roomState={roomState}
               activePlaylist={activePlaylist}
               isCrossfading={isCrossfading}
+              recentPulses={recentPulses}
+              onCopyShareLink={handleCopyShareLink}
+              onOpenCommandPalette={() => setCommandOpen(true)}
+              onOpenTelemetry={() => setTelemetryOpen(true)}
               onCreateScene={() => {
                 setEditingScene(null);
                 setSceneModalOpen(true);
@@ -1579,7 +1812,15 @@ export const App: React.FC = () => {
               autoplayBlocked={autoplayBlocked}
               localVolume={localVolume}
               localMuted={localMuted}
-              oneWayLatencySec={oneWayLatencySec}
+              connStatus={connStatus}
+              telemetry={telemetry}
+              recentPulses={recentPulses}
+              onSendPulse={handleSendRoomPulse}
+              onOpenTelemetry={() => setTelemetryOpen(true)}
+              onForceResync={() => {
+                triggerManualResyncRef.current();
+                toast('Sincronização de áudio reforçada.', 'success');
+              }}
               joinCodeInput={joinCodeInput}
               onJoinCodeInputChange={setJoinCodeInput}
               onSwitchRoom={handleSwitchRoom}
@@ -1699,6 +1940,52 @@ export const App: React.FC = () => {
         onQuickProfileAvatarChange={setQuickProfileAvatar}
         onSubmitQuickProfile={handleQuickCreateProfile}
         onClose={closeAuthModal}
+      />
+
+      {/* Board UI: Painel lateral de conectividade, grafico de latencia e sons tateis */}
+      <ConnectionBoardDrawer
+        open={telemetryOpen}
+        onClose={() => setTelemetryOpen(false)}
+        connStatus={connStatus}
+        telemetry={telemetry}
+        roomCode={roomCode}
+        hostOnline={hostOnline}
+        listenerCount={listenerCount}
+        onForceResync={() => {
+          triggerManualResyncRef.current();
+          toast('Áudio e relógio ressincronizados.', 'success');
+        }}
+        onPingNow={handlePingNow}
+      />
+
+      {/* Mobbin / Emil Kowalski: Busca rapida instantanea (Ctrl+K, sem animacao) */}
+      <CommandPalette
+        open={commandOpen}
+        onClose={() => setCommandOpen(false)}
+        isHost={isHost}
+        scenes={scenes}
+        playlists={playlists}
+        tracks={tracks}
+        onTriggerScene={(sceneId) => {
+          ensureHostAudioUnlocked();
+          sendHostCommand('trigger_scene', { sceneId });
+        }}
+        onSelectPlaylist={(playlistId) => {
+          setSelectedPlaylistId(playlistId);
+          setViewMode('playlist');
+        }}
+        onSelectTrack={(trackId) => {
+          ensureHostAudioUnlocked();
+          sendHostCommand('set_track', { trackId });
+        }}
+        onCopyShareLink={handleCopyShareLink}
+        onOpenTelemetry={() => setTelemetryOpen(true)}
+        onCreateScene={() => {
+          setEditingScene(null);
+          setSceneModalOpen(true);
+        }}
+        onOpenProfiles={() => setProfileModalOpen(true)}
+        onToggleListenerView={() => setViewMode('listener')}
       />
     </div>
   );

@@ -977,6 +977,8 @@ export function setupSocketServer(io: Server): void {
   io.on('connection', (socket: Socket) => {
     let joinedRoomCode: string | null = null;
     const cmdTimestamps: number[] = [];
+    let lastPulseAt = 0;
+    const VALID_PULSE_KINDS = new Set(['epico', 'tenso', 'imerso', 'aplausos']);
 
     const isThrottled = (): boolean => {
       const now = Date.now();
@@ -1080,6 +1082,27 @@ export function setupSocketServer(io: Server): void {
             hostToken: isHost ? hostToken : undefined,
           });
         }
+      }
+    );
+
+    // Lightweight listener/host atmosphere pulse (Bencho engagement, strictly whitelisted, throttled)
+    socket.on(
+      'room:pulse',
+      (payload: { code?: string; kind?: string }) => {
+        const now = Date.now();
+        if (now - lastPulseAt < 1500) return;
+        const kind = typeof payload?.kind === 'string' ? payload.kind.trim().toLowerCase() : '';
+        if (!VALID_PULSE_KINDS.has(kind)) return;
+        const targetCode = (payload?.code || joinedRoomCode || '').trim().toUpperCase();
+        if (!targetCode || targetCode !== joinedRoomCode) return;
+
+        lastPulseAt = now;
+        io.to(targetCode).emit('room:pulse', {
+          id: `${now}-${crypto.randomBytes(3).toString('hex')}`,
+          code: targetCode,
+          kind,
+          sentAt: now,
+        });
       }
     );
 
