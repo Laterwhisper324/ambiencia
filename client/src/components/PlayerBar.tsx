@@ -149,21 +149,39 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(
             setDisplayDurationSec(dur);
           }
 
+          // Smooth listener drift correction:
+          // - |drift| > 2.5s: hard seek (with 3s cooldown)
+          // - 0.8s <= |drift| <= 2.5s: gentle playbackRate nudge (1.04 / 0.96)
+          // - |drift| < 0.35s: restore 1.0x
           const nowMs = Date.now();
           if (
             !isHost &&
             listenerUnlocked &&
             roomState.isPlaying &&
-            activeDeck.readyState >= 2 &&
-            nowMs - lastDriftCorrectionRef.current > 4000
+            activeDeck.readyState >= 2
           ) {
             const expected = getExpectedPositionSec();
-            if (dur === 0 || expected < dur - 0.5) {
-              if (Math.abs(cur - expected) > 2.5) {
+            const withinDuration = dur === 0 || expected < dur - 0.3;
+            if (withinDuration) {
+              const signedDrift = expected - cur;
+              const absDrift = Math.abs(signedDrift);
+              if (absDrift > 2.5 && nowMs - lastDriftCorrectionRef.current > 3000) {
+                activeDeck.playbackRate = 1;
                 activeDeck.currentTime = expected;
                 lastDriftCorrectionRef.current = nowMs;
+              } else if (absDrift >= 0.8) {
+                const desiredRate = signedDrift > 0 ? 1.04 : 0.96;
+                if (activeDeck.playbackRate !== desiredRate) {
+                  activeDeck.playbackRate = desiredRate;
+                }
+              } else if (absDrift < 0.35 && activeDeck.playbackRate !== 1) {
+                activeDeck.playbackRate = 1;
               }
+            } else if (activeDeck.playbackRate !== 1) {
+              activeDeck.playbackRate = 1;
             }
+          } else if (activeDeck.playbackRate !== 1) {
+            activeDeck.playbackRate = 1;
           }
 
           if (
@@ -192,13 +210,15 @@ export const PlayerBar: React.FC<PlayerBarProps> = React.memo(
             !isHost &&
             listenerUnlocked &&
             roomState.isPlaying &&
-            dur > 0 &&
             nowMs - lastDriftCorrectionRef.current > 4000
           ) {
             const expected = getExpectedPositionSec();
-            if (expected < dur - 0.5 && Math.abs(cur - expected) > 2.5) {
-              ytPlayerRef.current.seekTo(expected);
-              lastDriftCorrectionRef.current = nowMs;
+            // Respect durationSec === 0 cap rule: only cap against dur when dur > 0
+            if (dur === 0 || expected < dur - 0.5) {
+              if (Math.abs(cur - expected) > 2.0) {
+                ytPlayerRef.current.seekTo(expected);
+                lastDriftCorrectionRef.current = nowMs;
+              }
             }
           }
         }

@@ -141,10 +141,25 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
   return headers;
 }
 
+export class ApiError extends Error {
+  status: number;
+  notFound: boolean;
+  constructor(message: string, status: number, notFound = false) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.notFound = notFound;
+  }
+}
+
 async function handleResponse<T>(res: Response): Promise<T> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Erro HTTP ${res.status}`);
+    throw new ApiError(
+      data.error || `Erro HTTP ${res.status}`,
+      res.status,
+      Boolean(data.notFound) || res.status === 404
+    );
   }
   return data as T;
 }

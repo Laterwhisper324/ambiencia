@@ -38,7 +38,9 @@ import type {
 } from './types';
 import {
   api,
+  ApiError,
   API_BASE_URL,
+  getClientId,
   getTrackStreamUrl,
   getStoredHostPassword,
   getStoredHostToken,
@@ -109,6 +111,7 @@ export const App: React.FC = () => {
 
   // Room & Socket synchronization state
   const [roomState, setRoomState] = useState<RoomPlaybackState | null>(null);
+  const [roomNotFoundError, setRoomNotFoundError] = useState<string | null>(null);
   const [connStatus, setConnStatus] = useState<ConnectionStatus>('disconnected');
   const [listenerCount, setListenerCount] = useState<number>(0);
   const [hostOnline, setHostOnline] = useState<boolean>(!initialRoute.isListenerRoute);
@@ -161,9 +164,13 @@ export const App: React.FC = () => {
   const ytConsecutiveErrorsRef = useRef<number>(0);
   const currentPositionGetterRef = useRef<() => number>(() => 0);
 
-  // Socket & Clock sync refs
+  // Socket & Clock sync refs (T2-4: server clock offset moving average + monotonic stateVersion)
   const socketRef = useRef<Socket | null>(null);
   const oneWayLatencySecRef = useRef<number>(0);
+  const clockOffsetMsRef = useRef<number>(0);
+  const clockOffsetSamplesRef = useRef<number[]>([]);
+  const lastStateVersionRef = useRef<number>(0);
+  const reportedYtDurationTrackRef = useRef<string | null>(null);
   const isHostRef = useRef<boolean>(isHost);
   const listenerUnlockedRef = useRef<boolean>(listenerUnlocked);
   const roomStateRef = useRef<RoomPlaybackState | null>(roomState);
@@ -211,13 +218,34 @@ export const App: React.FC = () => {
 
   const lastPacketRef = useRef<{
     basePositionSec: number;
+    serverUpdatedAtMs: number;
     receivedPerfMs: number;
     isPlaying: boolean;
+    durationSec: number;
   }>({
     basePositionSec: 0,
+    serverUpdatedAtMs: Date.now(),
     receivedPerfMs: performance.now(),
     isPlaying: false,
+    durationSec: 0,
   });
+
+  const recordClockOffsetSample = useCallback((clientSentAt: number, serverNow: number) => {
+    const receivedAt = Date.now();
+    const rttMs = Math.max(0, receivedAt - clientSentAt);
+    const oneWaySec = rttMs / 2000;
+    oneWayLatencySecRef.current = oneWaySec;
+    setOneWayLatencySec(oneWaySec);
+
+    const sampleOffsetMs = serverNow - (clientSentAt + rttMs / 2);
+    const samples = clockOffsetSamplesRef.current;
+    samples.push(sampleOffsetMs);
+    if (samples.length > 6) {
+      samples.shift();
+    }
+    const avg = samples.reduce((acc, v) => acc + v, 0) / samples.length;
+    clockOffsetMsRef.current = avg;
+  }, []);
 
   // Cold-start detection & server health check (T2-9)
   useEffect(() => {
@@ -303,14 +331,23 @@ export const App: React.FC = () => {
     refreshCatalog();
   }, [refreshCatalog]);
 
-  // Helper to compute target synchronized playback position in seconds
+  // Helper to compute target synchronized playback position in seconds using server clock offset.
+  // Respects durationSec === 0 (unknown/live duration: never caps to 0).
   const getExpectedPositionSec = useCallback((): number => {
     const pkt = lastPacketRef.current;
     if (!pkt.isPlaying) {
-      return pkt.basePositionSec;
+      return Math.max(0, pkt.basePositionSec);
     }
-    const clientElapsedSec = Math.max(0, (performance.now() - pkt.receivedPerfMs) / 1000);
-    return pkt.basePositionSec + oneWayLatencySecRef.current + clientElapsedSec;
+    const hasClockOffset = clockOffsetSamplesRef.current.length > 0 && pkt.serverUpdatedAtMs > 0;
+    const elapsedSec = hasClockOffset
+      ? Math.max(0, (Date.now() + clockOffsetMsRef.current - pkt.serverUpdatedAtMs) / 1000)
+      : Math.max(0, (performance.now() - pkt.receivedPerfMs) / 1000) + oneWayLatencySecRef.current;
+
+    const rawPos = Math.max(0, pkt.basePositionSec + elapsedSec);
+    if (pkt.durationSec > 0) {
+      return Math.min(rawPos, Math.max(0, pkt.durationSec - 0.1));
+    }
+    return rawPos;
   }, []);
 
   // T2-2: Safe HTMLAudioElement play wrapper that catches NotAllowedError and re-prompts user
@@ -495,6 +532,7 @@ export const App: React.FC = () => {
 
           // Ensure incoming deck starts clean
           incomingDeck.pause();
+          incomingDeck.playbackRate = 1;
           incomingDeck.volume = 0;
           incomingDeck.src = getTrackStreamUrl(track.id);
           incomingDeck.onloadedmetadata = () => {
@@ -536,7 +574,9 @@ export const App: React.FC = () => {
         } else {
           // Direct switch on currentDeck; guarantee inactive deck is completely silenced
           nextDeck.pause();
+          nextDeck.playbackRate = 1;
           nextDeck.volume = 0;
+          currentDeck.playbackRate = 1;
           currentDeck.src = getTrackStreamUrl(track.id);
           currentDeck.volume = targetVol;
           currentDeck.onloadedmetadata = () => {
@@ -594,15 +634,31 @@ export const App: React.FC = () => {
   }, [cancelMusicCrossfade, cancelAmbientFade]);
 
   // Unified handler to ingest RoomPlaybackState from either Socket.IO or HTTP REST
+  // Discards stale/out-of-order packets using monotonic stateVersion (T2-4)
   const applyIncomingRoomState = useCallback(
     (incoming: RoomPlaybackState, allowHostSeek = false) => {
       serverRespondedRef.current = true;
       setWakingServer(false);
+      setRoomNotFoundError(null);
 
+      if (
+        typeof incoming.stateVersion === 'number' &&
+        incoming.stateVersion > 0 &&
+        incoming.stateVersion < lastStateVersionRef.current
+      ) {
+        return;
+      }
+      if (typeof incoming.stateVersion === 'number' && incoming.stateVersion > 0) {
+        lastStateVersionRef.current = incoming.stateVersion;
+      }
+
+      const dur = incoming.currentTrack?.durationSec ?? 0;
       lastPacketRef.current = {
         basePositionSec: incoming.positionSec,
+        serverUpdatedAtMs: incoming.updatedAt || incoming.serverNow || Date.now(),
         receivedPerfMs: performance.now(),
         isPlaying: incoming.isPlaying,
+        durationSec: dur > 0 ? dur : 0,
       };
       setRoomState((prev) => {
         const sceneChanged = prev?.activeSceneId !== incoming.activeSceneId;
@@ -645,8 +701,10 @@ export const App: React.FC = () => {
         const targetSec = Math.max(0, extra.positionSec);
         lastPacketRef.current = {
           basePositionSec: targetSec,
+          serverUpdatedAtMs: Date.now() + clockOffsetMsRef.current,
           receivedPerfMs: performance.now(),
           isPlaying: roomStateRef.current?.isPlaying ?? false,
+          durationSec: roomStateRef.current?.currentTrack?.durationSec || 0,
         };
         const currentTrack = roomStateRef.current?.currentTrack;
         if (currentTrack?.sourceType === 'mp3') {
@@ -692,6 +750,8 @@ export const App: React.FC = () => {
   useEffect(() => {
     let isDisposed = false;
     let initialAuthChecked = false;
+    lastStateVersionRef.current = 0;
+    setRoomNotFoundError(null);
 
     const syncViaHttp = async () => {
       const startedAt = Date.now();
@@ -701,10 +761,15 @@ export const App: React.FC = () => {
 
         serverRespondedRef.current = true;
         setWakingServer(false);
+        setRoomNotFoundError(null);
 
-        const rttMs = Math.max(0, Date.now() - startedAt);
-        oneWayLatencySecRef.current = rttMs / 2000;
-        setOneWayLatencySec(rttMs / 2000);
+        if (res.state.serverNow) {
+          recordClockOffsetSample(startedAt, res.state.serverNow);
+        } else {
+          const rttMs = Math.max(0, Date.now() - startedAt);
+          oneWayLatencySecRef.current = rttMs / 2000;
+          setOneWayLatencySec(rttMs / 2000);
+        }
         setConnStatus('connected');
 
         if (res.hostToken) {
@@ -736,8 +801,19 @@ export const App: React.FC = () => {
         }
 
         applyIncomingRoomState(res.state, false);
-      } catch {
-        if (!isDisposed && !socketRef.current?.connected) {
+      } catch (err) {
+        if (isDisposed) return;
+        serverRespondedRef.current = true;
+        setWakingServer(false);
+        if (err instanceof ApiError && err.notFound) {
+          setConnStatus('connected');
+          setRoomState(null);
+          setRoomNotFoundError(
+            err.message || `Sala "${roomCode}" não encontrada. Verifique o código com o mestre.`
+          );
+          return;
+        }
+        if (!socketRef.current?.connected) {
           setConnStatus('reconnecting');
         }
       }
@@ -778,6 +854,7 @@ export const App: React.FC = () => {
         'room:join',
         {
           code: roomCode,
+          clientId: getClientId(),
           password: getStoredHostPassword(),
           hostToken: getStoredHostToken(),
         },
@@ -786,8 +863,18 @@ export const App: React.FC = () => {
           state?: RoomPlaybackState;
           isHost?: boolean;
           hostToken?: string;
+          notFound?: boolean;
+          error?: string;
         }) => {
+          if (res?.notFound) {
+            setRoomState(null);
+            setRoomNotFoundError(
+              res.error || `Sala "${roomCode}" não encontrada. Verifique o código com o mestre.`
+            );
+            return;
+          }
           if (res?.ok && res.state) {
+            setRoomNotFoundError(null);
             if (res.hostToken) setStoredHostToken(res.hostToken);
             if (!res.isHost) {
               setIsHost(false);
@@ -814,9 +901,7 @@ export const App: React.FC = () => {
     });
 
     socket.on('clock:pong', (payload: { clientSentAt: number; serverNow: number }) => {
-      const rttMs = Math.max(0, Date.now() - payload.clientSentAt);
-      oneWayLatencySecRef.current = rttMs / 2000;
-      setOneWayLatencySec(rttMs / 2000);
+      recordClockOffsetSample(payload.clientSentAt, payload.serverNow);
     });
 
     socket.on(
@@ -847,7 +932,7 @@ export const App: React.FC = () => {
       window.clearInterval(pingInterval);
       socket.disconnect();
     };
-  }, [roomCode, applyIncomingRoomState]);
+  }, [roomCode, applyIncomingRoomState, recordClockOffsetSample]);
 
   // Re-apply volumes whenever localVolume, localMuted, or listenerUnlocked changes
   useEffect(() => {
@@ -893,17 +978,26 @@ export const App: React.FC = () => {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [handleVisibilityResync]);
 
-  // Host periodic sync heartbeat every 5s while playing
+  // Host periodic sync heartbeat every 5s while playing (reports YouTube durationSec so server can arm auto-advance)
   useEffect(() => {
     if (!isHost || !roomState?.isPlaying) return;
     const hb = window.setInterval(() => {
       const activeDeck =
         activeDeckRef.current === 'A' ? deckARef.current : deckBRef.current;
       if (roomState.currentTrack?.sourceType === 'mp3' && activeDeck && !activeDeck.paused) {
-        sendHostCommand('sync_heartbeat', { positionSec: activeDeck.currentTime });
+        const dur =
+          Number.isFinite(activeDeck.duration) && activeDeck.duration > 0
+            ? Math.round(activeDeck.duration)
+            : undefined;
+        sendHostCommand('sync_heartbeat', {
+          positionSec: activeDeck.currentTime,
+          ...(dur ? { durationSec: dur } : {}),
+        });
       } else if (roomState.currentTrack?.sourceType === 'youtube' && ytPlayerRef.current) {
+        const ytDur = ytPlayerRef.current.getDuration();
         sendHostCommand('sync_heartbeat', {
           positionSec: ytPlayerRef.current.getCurrentTime(),
+          ...(ytDur > 0 ? { durationSec: Math.round(ytDur) } : {}),
         });
       }
     }, 5000);
@@ -1186,7 +1280,20 @@ export const App: React.FC = () => {
         onEnded={() => {
           if (isHost) sendHostCommand('next', { positionSec: 0 });
         }}
-        onDurationChange={(d) => setYtDurationSec(d)}
+        onDurationChange={(d) => {
+          setYtDurationSec(d);
+          if (d > 0) {
+            lastPacketRef.current.durationSec = d;
+            const currentId = roomStateRef.current?.currentTrack?.id || null;
+            if (isHostRef.current && currentId && reportedYtDurationTrackRef.current !== currentId) {
+              reportedYtDurationTrackRef.current = currentId;
+              sendHostCommand('sync_heartbeat', {
+                positionSec: ytPlayerRef.current?.getCurrentTime() || 0,
+                durationSec: Math.round(d),
+              });
+            }
+          }
+        }}
         onError={handleYouTubeError}
         onVisibilityResync={handleVisibilityResync}
         onAutoplayBlocked={() => {
@@ -1960,11 +2067,6 @@ export const App: React.FC = () => {
                 onPlayPlaylist={(pl, idx = 0) => {
                   ensureHostAudioUnlocked();
                   sendHostCommand('set_playlist', { playlistId: pl.id, startIndex: idx });
-                  if (idx > 0 && pl.tracks[idx]) {
-                    setTimeout(() => {
-                      sendHostCommand('set_track', { trackId: pl.tracks[idx].id });
-                    }, 150);
-                  }
                 }}
                 onRefreshData={refreshCatalog}
                 onSelectPlaylistId={setSelectedPlaylistId}
@@ -2075,7 +2177,33 @@ export const App: React.FC = () => {
                   aria-hidden="true"
                 />
 
-                {!listenerUnlocked ? (
+                {roomNotFoundError ? (
+                  /* 404 Room Not Found Recovery State (T2-4) */
+                  <div className="relative z-10 text-center space-y-5 py-4">
+                    <div className="w-12 h-12 rounded-xl bg-accent/15 border border-accent/35 text-accent-text flex items-center justify-center mx-auto">
+                      <AlertTriangle className="w-6 h-6" aria-hidden="true" />
+                    </div>
+                    <div className="space-y-2 max-w-md mx-auto">
+                      <h2 className="font-display text-2xl font-bold tracking-tight text-ink-primary">
+                        Sala não encontrada
+                      </h2>
+                      <p className="text-sm text-ink-secondary leading-relaxed">
+                        {roomNotFoundError}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setJoinCodeInput('AB12CD');
+                        setRoomCode('AB12CD');
+                        window.history.pushState({}, '', '/sala/AB12CD');
+                      }}
+                      className="taste-btn inline-flex items-center gap-2 rounded-lg bg-accent hover:bg-accent-hover text-white font-bold px-6 py-2.5 text-xs shadow-brand-glow-sm"
+                    >
+                      Voltar para a sala principal (AB12CD)
+                    </button>
+                  </div>
+                ) : !listenerUnlocked ? (
                   /* Unlock Gate (also re-shown on NotAllowedError) */
                   <div className="relative z-10 text-center space-y-6 py-4">
                     {activeScene && (
