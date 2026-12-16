@@ -186,7 +186,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   const safeSceneName = stripEmoji(activeScene?.name) || 'Sem cena ativa';
 
   return (
-    <footer className="fixed bottom-0 inset-x-0 z-30 border-t border-border-default bg-bg-base px-6 py-3">
+    <footer className="fixed bottom-0 inset-x-0 z-30 border-t border-border-default bg-bg-base/90 px-6 py-3">
       <div className="max-w-7xl mx-auto flex items-center justify-between gap-6">
         {/* Informacao da faixa e cena atual */}
         <div className="flex items-center gap-3.5 min-w-0 w-1/3">

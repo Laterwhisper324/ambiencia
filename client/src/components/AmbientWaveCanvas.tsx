@@ -24,7 +24,7 @@ export const AmbientWaveCanvas: React.FC<AmbientWaveCanvasProps> = ({
     const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const inkRgbRaw =
       getComputedStyle(document.documentElement).getPropertyValue('--ink-rgb').trim() || '255 255 255';
-    const inkRgbComma = inkRgbRaw.split(/\s+/).join(', ');
+    const inkChannels = inkRgbRaw.split(/\s+/).join(' ');
     let rafId = 0;
     let phase = 0;
     let currentAmp = isPlaying ? 14 : 3;
@@ -57,7 +57,7 @@ export const AmbientWaveCanvas: React.FC<AmbientWaveCanvasProps> = ({
 
       for (const wave of waves) {
         ctx.beginPath();
-        ctx.strokeStyle = `rgb(${inkRgbComma} / ${wave.alpha})`;
+        ctx.strokeStyle = `rgb(${inkChannels} / ${wave.alpha})`;
         ctx.lineWidth = 1;
         const midY = h / 2;
         for (let x = 0; x <= w; x += 6) {

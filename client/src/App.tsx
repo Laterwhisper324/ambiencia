@@ -1177,7 +1177,7 @@ export const App: React.FC = () => {
       <audio ref={ambientAudioRef} preload="auto" loop />
 
       {/* Top Navigation & Live Room Bar (single-line fit 1024px–1440px+) */}
-      <header className="sticky top-0 z-30 border-b border-border-default bg-bg-base px-3 xl:px-6 py-2.5">
+      <header className="sticky top-0 z-30 border-b border-border-default bg-bg-base/85 px-3 xl:px-6 py-2.5">
         <div className="flex items-center justify-between gap-2 xl:gap-3 flex-nowrap">
           <button
             type="button"
@@ -1429,7 +1429,7 @@ export const App: React.FC = () => {
       {/* Main Middle Layout */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative z-10">
         {isHost && (
-          <aside className="w-72 xl:w-80 bg-bg-base border-r border-border-default p-5 pb-32 overflow-y-auto space-y-6 shrink-0 h-full">
+          <aside className="w-72 xl:w-80 bg-bg-base/85 border-r border-border-default p-5 pb-32 overflow-y-auto space-y-6 shrink-0 h-full">
             {activeProfile && (
               <button
                 type="button"

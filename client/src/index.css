@@ -36,8 +36,6 @@
 
   /* Camadas auxiliares monocromaticas */
   --scrim: rgba(0, 0, 0, 0.88);
-  --dot-subtle: rgba(38, 38, 38, 0.72);
-  --dot-active: rgba(140, 140, 140, 0.28);
 
   /* Tipografia (maximo 2 familias Google Fonts) */
   --font-display: 'Pixelify Sans';
@@ -188,7 +186,7 @@ body {
   border-color: var(--border-strong);
 }
 
-/* Press tatil + spotlight monocromatico (ReactBits/Bencho) apenas em pointer fine */
+/* Press tatil nos pads de cena (sem spotlight de mouse) */
 .scene-pad-press {
   transition: transform 140ms var(--ease-out);
 }
@@ -197,49 +195,8 @@ body {
   transform: scale(0.97);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .spotlight-card {
-    position: relative;
-  }
-
-  .spotlight-card::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    border-radius: 2px;
-    background: radial-gradient(
-      220px circle at var(--spot-x, -200px) var(--spot-y, -200px),
-      var(--dot-active),
-      transparent 70%
-    );
-    opacity: 0;
-    transition: opacity var(--dur-mid) var(--ease-out);
-  }
-
-  .spotlight-card:hover::after {
-    opacity: 1;
-  }
-}
-
 .modal-scrim {
   background-color: var(--scrim);
-}
-
-/* Fundo interativo monocromatico discreto */
-.mono-grid-dots {
-  background-image: radial-gradient(var(--dot-subtle) 1px, transparent 1px);
-  background-size: 28px 28px;
-}
-
-.mono-grid-pointer {
-  background: radial-gradient(
-    260px circle at var(--mouse-x, -400px) var(--mouse-y, -400px),
-    var(--dot-active),
-    transparent 65%
-  );
-  opacity: var(--mouse-active, 0);
-  transition: opacity var(--dur-mid) var(--ease-ui);
 }
 
 /* Botao Play/Pause monocromatico */

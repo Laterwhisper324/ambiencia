@@ -65,12 +65,6 @@ export const SceneGridView: React.FC<SceneGridViewProps> = ({
   const { confirm, toast } = useFeedback();
   const shouldReduceMotion = useReducedMotion();
 
-  const handleCardPointerMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    e.currentTarget.style.setProperty('--spot-x', `${Math.round(e.clientX - rect.left)}px`);
-    e.currentTarget.style.setProperty('--spot-y', `${Math.round(e.clientY - rect.top)}px`);
-  };
-
   return (
     <div className="space-y-8">
       {/* Guia amigavel de 3 passos (Mobbin — dispensavel) */}
@@ -154,11 +148,11 @@ export const SceneGridView: React.FC<SceneGridViewProps> = ({
           return (
             <div
               key={scene.id}
-              onMouseMove={!isActive ? handleCardPointerMove : undefined}
+              data-scene-pad="true"
               className={`group relative rounded-sharp border ui-transition scene-pad-press ${
                 isActive
                   ? 'bg-accent text-accent-ink border-accent'
-                  : 'spotlight-card bg-bg-surface text-ink-primary border-border-default hover:bg-bg-surface-2 hover:border-border-strong'
+                  : 'bg-bg-surface text-ink-primary border-border-default hover:bg-bg-surface-2 hover:border-border-strong'
               }`}
             >
               {/* Barra superior de utilidades: atalho numerico + acoes de edicao */}
