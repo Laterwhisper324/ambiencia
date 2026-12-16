@@ -619,7 +619,17 @@ export async function hydrateFromCloudOnStartup(): Promise<boolean> {
   }
 
   try {
-    const raw = await redis.get<string | CloudLibrarySnapshot>(REDIS_SNAPSHOT_KEY);
+    const CLOUD_HYDRATE_TIMEOUT_MS = 8000;
+    const raw = await Promise.race([
+      redis.get<string | CloudLibrarySnapshot>(REDIS_SNAPSHOT_KEY),
+      new Promise<never>((_resolve, reject) => {
+        const timer = setTimeout(
+          () => reject(new Error('Timeout (8s) ao ler snapshot do Upstash Redis no boot.')),
+          CLOUD_HYDRATE_TIMEOUT_MS
+        );
+        if (typeof timer.unref === 'function') timer.unref();
+      }),
+    ]);
     if (!raw) {
       console.log('[CloudSync] Nenhum snapshot anterior encontrado no Upstash Redis (primeiro boot).');
       return false;

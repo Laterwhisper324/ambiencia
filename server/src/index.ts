@@ -50,11 +50,13 @@ app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '5mb' }));
 
-// Ultra-lightweight ping endpoint (does not wait on DB seed or build full snapshots)
-// Allows the client to detect Render Free cold starts quickly
+// Ultra-lightweight ping & health endpoints (BEFORE seedReadyPromise so Render port scan & healthcheck ALWAYS pass in <1s)
+let seedReady = false;
+
 const pingHandler: express.RequestHandler = (_req, res) => {
   res.json({
     ok: true,
+    ready: seedReady,
     app: 'Ambiência',
     serverTime: Date.now(),
   });
@@ -62,12 +64,54 @@ const pingHandler: express.RequestHandler = (_req, res) => {
 app.get('/api/ping', pingHandler);
 app.get('/ping', pingHandler);
 
-// Ensure SQLite schema and seed data are initialized before handling API requests
-const seedReadyPromise = ensureSeedData().catch((err) => {
-  console.error('[Seed] Erro ao inicializar dados:', err);
-});
+const healthHandler: express.RequestHandler = (_req, res) => {
+  const isEphemeralDisk =
+    config.storageProvider === 'local' &&
+    Boolean(process.env.RENDER || process.env.VERCEL || config.nodeEnv === 'production');
 
-app.use(async (_req, _res, next) => {
+  let cloudSync: ReturnType<typeof getCloudSyncStatus> | null = null;
+  if (seedReady) {
+    try {
+      cloudSync = getCloudSyncStatus();
+    } catch {
+      cloudSync = null;
+    }
+  }
+
+  res.json({
+    status: 'ok',
+    ready: seedReady,
+    app: 'Ambiência',
+    storageProvider: config.storageProvider,
+    ephemeralStorage: isEphemeralDisk,
+    maxUploadMb: config.maxUploadMb,
+    cloudSync,
+    serverTime: Date.now(),
+  });
+};
+app.get('/api/health', healthHandler);
+app.get('/health', healthHandler);
+
+// Ensure SQLite schema and seed data are initialized in the background while port is already bound
+const seedReadyPromise = ensureSeedData()
+  .catch((err) => {
+    console.error('[Seed] Erro ao inicializar dados:', err);
+  })
+  .finally(() => {
+    seedReady = true;
+  });
+
+app.use(async (req, _res, next) => {
+  // Never block healthcheck or static assets while hydrating
+  if (
+    req.path === '/health' ||
+    req.path === '/api/health' ||
+    req.path === '/ping' ||
+    req.path === '/api/ping'
+  ) {
+    next();
+    return;
+  }
   try {
     await seedReadyPromise;
   } catch (err) {
@@ -100,25 +144,6 @@ const writeApiLimiter = rateLimit({
 
 app.use('/api', readApiLimiter);
 app.use('/api', writeApiLimiter);
-
-// Healthcheck endpoint with storageProvider & ephemeralStorage metadata for client UI
-const healthHandler: express.RequestHandler = (_req, res) => {
-  const isEphemeralDisk =
-    config.storageProvider === 'local' &&
-    Boolean(process.env.RENDER || process.env.VERCEL || config.nodeEnv === 'production');
-
-  res.json({
-    status: 'ok',
-    app: 'Ambiência',
-    storageProvider: config.storageProvider,
-    ephemeralStorage: isEphemeralDisk,
-    maxUploadMb: config.maxUploadMb,
-    cloudSync: getCloudSyncStatus(),
-    serverTime: Date.now(),
-  });
-};
-app.get('/api/health', healthHandler);
-app.get('/health', healthHandler);
 
 // Mount API routes (both with and without /api prefix for Vercel Services compatibility)
 app.use('/api/profiles', profilesRouter);
@@ -195,23 +220,25 @@ if (!process.env.VERCEL) {
 
   setupSocketServer(io);
 
+  // Bind port IMMEDIATELY so Render port scanner detects the open port in <1s
+  server.listen(config.port, '0.0.0.0', () => {
+    console.log(`========================================================`);
+    console.log(`[server] Ambiência Server escutando em 0.0.0.0:${config.port}`);
+    console.log(`[storage] Upload Dir: ${config.uploadDir} (Provider: ${config.storageProvider})`);
+    console.log(`[db] SQLite DB: ${config.databasePath}`);
+    console.log(`[auth] Senha Anfitrião: [Protegida]`);
+    console.log(`========================================================`);
+  });
+
   seedReadyPromise.then(() => {
     const syncStatus = getCloudSyncStatus();
-    server.listen(config.port, '0.0.0.0', () => {
-      console.log(`========================================================`);
-      console.log(`[server] Ambiência Server rodando na porta ${config.port}`);
-      console.log(`[storage] Upload Dir: ${config.uploadDir} (Provider: ${config.storageProvider})`);
-      console.log(`[db] SQLite DB: ${config.databasePath}`);
-      console.log(
-        `[cloud] Cloud Sync: ${
-          syncStatus.enabled
-            ? `Upstash Redis (Ativo${syncStatus.hydratedFromCloud ? ' - Restaurado da nuvem' : ''})`
-            : 'Desativado (apenas local + backup JSON manual)'
-        }`
-      );
-      console.log(`[auth] Senha Anfitrião: [Protegida]`);
-      console.log(`========================================================`);
-    });
+    console.log(
+      `[cloud] Cloud Sync: ${
+        syncStatus.enabled
+          ? `Upstash Redis (Ativo${syncStatus.hydratedFromCloud ? ' - Restaurado da nuvem' : ''})`
+          : 'Desativado (apenas local + backup JSON manual)'
+      }`
+    );
   });
 }
 

@@ -18,7 +18,7 @@ WORKDIR /app/server
 COPY server/package*.json ./
 RUN npm install --include=dev
 COPY server/ ./
-RUN npm run build
+RUN npm run build && npm prune --omit=dev
 
 # ==============================================================================
 # Stage 3: Production Runtime (Continuous Node 22 Process)
@@ -26,7 +26,7 @@ RUN npm run build
 FROM node:22-bookworm-slim AS runner
 
 ENV NODE_ENV=production
-ENV PORT=3001
+ENV PORT=10000
 ENV UPLOAD_DIR=/data/uploads
 ENV DATABASE_PATH=/data/ambiencia.sqlite
 
@@ -44,6 +44,6 @@ COPY --from=server-builder /app/server/dist ./server/dist
 RUN mkdir -p /data/uploads
 
 WORKDIR /app/server
-EXPOSE 3001
+EXPOSE 10000
 
 CMD ["node", "dist/index.js"]
