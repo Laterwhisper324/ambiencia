@@ -184,8 +184,13 @@ if (!process.env.VERCEL) {
       origin: allowWildcardCors || config.nodeEnv !== 'production' ? '*' : config.corsOrigins,
       methods: ['GET', 'POST'],
     },
-    pingInterval: 10000,
-    pingTimeout: 8000,
+    pingInterval: 20000,
+    pingTimeout: 20000,
+    connectionStateRecovery: {
+      maxDisconnectionDuration: 2 * 60 * 1000,
+      skipMiddlewares: true,
+    },
+    perMessageDeflate: false,
   });
 
   setupSocketServer(io);
