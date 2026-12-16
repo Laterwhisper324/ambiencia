@@ -1,381 +1,368 @@
+/* Hallmark · atmospheric · surface: absolute · posture: restrained · shape: app screen · redesign: restyle */
+/* Hallmark · waive 7b · pure #000000 and #ffffff · explicit monochrome ex8.tech palette requested by user */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 :root {
-  /* Semantic RGB channels (enable Tailwind opacity modifiers) */
-  --color-bg-base: 14 14 14;         /* #0e0e0e */
-  --color-bg-inset: 16 16 19;        /* #101013 */
-  --color-bg-surface: 20 20 23;      /* #141417 */
-  --color-bg-elevated: 26 26 31;     /* #1a1a1f */
-  --color-bg-hover: 35 35 42;        /* #23232a */
+  color-scheme: dark;
 
-  --color-border-subtle: 36 36 43;   /* #24242b */
-  --color-border-default: 42 42 51;  /* #2a2a33 */
-  --color-border-strong: 61 61 71;   /* #3d3d47 */
+  /* Paleta monocromatica minimalista (ex8.tech) */
+  --bg: #000000;
+  --surface: #0a0a0a;
+  --surface-2: #111111;
+  --border: #262626;
+  --border-strong: #ffffff;
+  --ink: #ffffff;
+  --ink-muted: #a3a3a3;
+  --ink-dim: #8c8c8c;
+  --accent: #ffffff;
+  --accent-hover: #d4d4d4;
+  --accent-ink: #000000;
+  --danger: #ffffff;
 
-  /* Accessible ink hierarchy (>= 4.5:1 against #0e0e0e and #141417) */
-  --color-ink-primary: 240 244 245;  /* #f0f4f5 (~17.5:1) */
-  --color-ink-secondary: 203 213 225;/* #cbd5e1 (~12.4:1) */
-  --color-ink-muted: 148 163 184;    /* #94a3b8 (~7.3:1) */
+  /* Canais RGB para utilitarios de opacidade no Tailwind */
+  --bg-rgb: 0 0 0;
+  --surface-rgb: 10 10 10;
+  --surface-2-rgb: 17 17 17;
+  --border-rgb: 38 38 38;
+  --border-strong-rgb: 255 255 255;
+  --ink-rgb: 255 255 255;
+  --ink-muted-rgb: 163 163 163;
+  --ink-dim-rgb: 140 140 140;
+  --accent-rgb: 255 255 255;
+  --accent-ink-rgb: 0 0 0;
+  --danger-rgb: 255 255 255;
 
-  /* Carmine brand accent + accessible text accent (>= 5.8:1 on #141417) */
-  --color-accent: 204 0 30;          /* #cc001e */
-  --color-accent-hover: 224 0 34;    /* #e00022 */
-  --color-accent-dark: 138 0 20;     /* #8a0014 */
-  --color-accent-text: 255 77 100;   /* #ff4d64 */
+  /* Camadas auxiliares monocromaticas */
+  --scrim: rgba(0, 0, 0, 0.88);
+  --dot-subtle: rgba(38, 38, 38, 0.72);
+  --dot-active: rgba(140, 140, 140, 0.28);
 
-  /* Status tokens */
-  --color-status-ok: 52 211 153;     /* #34d399 */
-  --color-status-warn: 245 158 11;   /* #f59e0b */
-  --color-status-danger: 248 113 113;/* #f87171 */
-  --color-status-info: 96 165 250;   /* #60a5fa */
+  /* Tipografia (maximo 2 familias Google Fonts) */
+  --font-display: 'Pixelify Sans';
+  --font-sans: 'Inter';
 
-  /* Typography tokens */
-  --font-display: "Space Grotesk", "Inter", system-ui, sans-serif;
-  --font-sans: "Inter", system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
-
-  /* Shadows & Focus */
-  --shadow-accent-glow: 0 8px 28px -6px rgba(204, 0, 30, 0.45);
-  --shadow-accent-glow-sm: 0 4px 16px -4px rgba(204, 0, 30, 0.35);
-  --shadow-card-elevated: 0 12px 32px -8px rgba(0, 0, 0, 0.72);
-  --focus-ring: rgb(var(--color-accent-text));
-
-  /* Interactive background coordinates (updated via CSS vars without React re-renders) */
-  --pointer-x: -1000px;
-  --pointer-y: -1000px;
-
-  /* Orb logo tokens */
-  --orb-cavity: #120204;
-  --orb-bright: #ff2640;
-  --orb-rim-top: #ff5972;
-  --orb-deep: #7a0010;
+  /* Curvas e duracoes de movimento */
+  --ease-ui: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 150ms;
+  --dur-mid: 220ms;
 }
 
-@layer base {
-  html,
-  body {
-    overflow-x: clip;
-    background-color: rgb(var(--color-bg-base));
-    color: rgb(var(--color-ink-primary));
-    font-family: var(--font-sans);
-    caret-color: rgb(var(--color-accent-text));
-  }
-
-  /* Instant, visible keyboard focus ring for every interactive desktop control */
-  a:focus-visible,
-  button:focus-visible,
-  input:focus-visible,
-  select:focus-visible,
-  textarea:focus-visible,
-  [tabindex]:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 2px;
-  }
-
-  /* Custom dark scrollbars themed from palette tokens */
-  ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  ::-webkit-scrollbar-track {
-    background: rgb(var(--color-bg-base));
-  }
-  ::-webkit-scrollbar-thumb {
-    background: rgb(var(--color-border-default));
-    border-radius: 4px;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    background: rgb(var(--color-accent));
-  }
+html,
+body {
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+  overflow-x: clip;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
-/* Tactile micro-interactions (explicit properties only — never transition: all) */
-.taste-card {
-  transition:
-    transform 0.2s cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 0.2s ease,
-    border-color 0.2s ease,
-    background-color 0.2s ease;
+::selection {
+  background-color: var(--ink);
+  color: var(--bg);
 }
 
-.taste-card:hover {
-  transform: translateY(-2px);
+/* Foco de teclado visivel em todos os elementos interativos */
+:focus-visible {
+  outline: 2px solid var(--border-strong);
+  outline-offset: 2px;
 }
 
-.taste-btn {
-  transition:
-    transform 0.12s ease,
-    background-color 0.15s ease,
-    border-color 0.15s ease,
-    color 0.15s ease,
-    box-shadow 0.15s ease,
-    opacity 0.15s ease;
+/* Divisores de secao em linha pontilhada de 1px */
+.divider-dotted {
+  border-top: 1px dotted var(--border);
 }
 
-.taste-btn:active {
-  transform: scale(0.97);
+.divider-dotted-bottom {
+  border-bottom: 1px dotted var(--border);
 }
 
-@keyframes pulseBrandGlow {
-  0%,
-  100% {
-    box-shadow: 0 6px 24px -4px rgba(204, 0, 30, 0.45);
-  }
-  50% {
-    box-shadow: 0 8px 34px -2px rgba(204, 0, 30, 0.7);
-  }
-}
-
-.scene-active-glow {
-  animation: pulseBrandGlow 2.8s ease-in-out infinite;
-}
-
-/* Custom range inputs */
-input[type="range"] {
-  accent-color: rgb(var(--color-accent));
-}
-
-/* ========================================================
-   DOTTED AMBIENT BACKGROUND + POINTER PROXIMITY LAYER
-   Driven purely by --pointer-x / --pointer-y CSS variables
-   ======================================================== */
-.escannord-dots-base {
-  background-color: rgb(var(--color-bg-base));
-  background-image: radial-gradient(
-    circle at 50% 50%,
-    rgba(255, 255, 255, 0.1) 1.5px,
-    transparent 1.6px
-  );
-  background-size: 18px 18px;
-}
-
-.escannord-dots-glow {
-  background-image: radial-gradient(
-    circle at 50% 50%,
-    rgb(var(--color-accent)) 2px,
-    rgba(204, 0, 30, 0.55) 2.6px,
-    transparent 2.8px
-  );
-  background-size: 18px 18px;
-  -webkit-mask-image: radial-gradient(
-    circle 260px at var(--pointer-x) var(--pointer-y),
-    rgba(0, 0, 0, 1) 0%,
-    rgba(0, 0, 0, 0.72) 35%,
-    rgba(0, 0, 0, 0.22) 70%,
-    rgba(0, 0, 0, 0) 100%
-  );
-  mask-image: radial-gradient(
-    circle 260px at var(--pointer-x) var(--pointer-y),
-    rgba(0, 0, 0, 1) 0%,
-    rgba(0, 0, 0, 0.72) 35%,
-    rgba(0, 0, 0, 0.22) 70%,
-    rgba(0, 0, 0, 0) 100%
-  );
-}
-
-.escannord-ambient-glow {
-  background: radial-gradient(
-    circle 320px at var(--pointer-x) var(--pointer-y),
-    rgba(204, 0, 30, 0.08),
-    transparent 75%
-  );
-}
-
-/* ========================================================
-   SWIRLING CRIMSON ORB LOGO
-   ======================================================== */
-.walrus-logo-base {
-  box-shadow: 0 4px 16px -2px rgba(204, 0, 30, 0.45);
-}
-
-.walrus-conic-ring {
-  background: conic-gradient(
-    from 0deg,
-    var(--orb-rim-top),
-    rgb(var(--color-accent)) 40%,
-    transparent 60%,
-    var(--orb-rim-top) 100%
-  );
-  animation: walrus-spin 4s linear infinite;
-  filter: blur(0.5px);
-}
-
-.walrus-cavity {
-  background-color: var(--orb-cavity);
-}
-
-.walrus-blob-layer-1 {
-  background:
-    radial-gradient(circle at 30% 30%, var(--orb-bright) 0%, transparent 55%),
-    radial-gradient(circle at 70% 70%, rgb(var(--color-accent)) 0%, transparent 55%);
-  animation: walrus-rotate-blob 4.5s ease-in-out infinite alternate;
-}
-
-.walrus-blob-layer-2 {
-  background:
-    radial-gradient(circle at 65% 35%, var(--orb-rim-top) 0%, transparent 50%),
-    radial-gradient(circle at 35% 65%, var(--orb-deep) 0%, transparent 50%);
-  animation: walrus-spin-reverse 5s linear infinite;
-}
-
-.walrus-core-pulse {
-  background: linear-gradient(45deg, rgb(var(--color-accent)), var(--orb-rim-top));
-  animation: walrus-pulse 2.4s ease-in-out infinite;
-}
-
-.walrus-orb-rim {
-  border-top: solid 1.5px var(--orb-rim-top);
-  border-bottom: solid 1.5px rgb(var(--color-accent));
-  box-shadow:
-    inset 0 3px 5px rgba(255, 89, 114, 0.4),
-    inset 0 -3px 5px rgba(204, 0, 30, 0.5);
-}
-
-@keyframes walrus-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@keyframes walrus-spin-reverse {
-  from {
-    transform: rotate(360deg);
-  }
-  to {
-    transform: rotate(0deg);
-  }
-}
-
-@keyframes walrus-rotate-blob {
-  0% {
-    transform: rotate(0deg) scale(0.9);
-  }
-  50% {
-    transform: rotate(180deg) scale(1.15);
-  }
-  100% {
-    transform: rotate(360deg) scale(0.9);
-  }
-}
-
-@keyframes walrus-pulse {
-  0%,
-  100% {
-    transform: scale(0.85);
-    opacity: 0.78;
-  }
-  50% {
-    transform: scale(1.1);
-    opacity: 1;
-  }
-}
-
-/* ========================================================
-   SEMANTIC PLAY/PAUSE TOGGLE BUTTON
-   Uses native <button aria-pressed> + data-playing="true"
-   ======================================================== */
-.play-toggle-btn {
-  cursor: pointer;
-  position: relative;
+/* Tres variantes oficiais de botao: primario, secundario outline e terciario link */
+.btn-primary {
   display: inline-flex;
   align-items: center;
-  padding: 4px;
-  width: 82px;
-  height: 42px;
-  background: rgb(var(--color-bg-surface));
-  border: 1px solid rgb(var(--color-border-subtle));
-  border-radius: 9999px;
-  box-sizing: border-box;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55), inset 0 1px 2px rgba(0, 0, 0, 0.4);
-  transition:
-    border-color 0.2s ease,
-    box-shadow 0.2s ease,
-    background-color 0.2s ease;
+  justify-content: center;
+  gap: 0.5rem;
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent);
+  border-radius: 2px;
+  font-weight: 600;
+  transition: opacity var(--dur-fast) var(--ease-ui), transform var(--dur-fast) var(--ease-ui);
 }
 
-.play-toggle-btn:hover:not(:disabled) {
-  border-color: rgba(204, 0, 30, 0.5);
-  box-shadow: 0 4px 16px -4px rgba(204, 0, 30, 0.4), inset 0 1px 2px rgba(0, 0, 0, 0.4);
+.btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
-.play-toggle-btn:disabled {
-  opacity: 0.45;
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn-primary:disabled {
+  background-color: var(--surface-2);
+  color: var(--ink-dim);
+  border-color: var(--border);
   cursor: not-allowed;
 }
 
-.play-toggle-knob {
-  position: relative;
-  width: 32px;
-  height: 32px;
-  aspect-ratio: 1 / 1;
-  background: rgb(var(--color-bg-hover));
-  border-radius: 9999px;
-  transition:
-    transform 0.35s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.25s ease,
-    box-shadow 0.25s ease;
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.4);
-}
-
-.play-toggle-btn[data-playing="true"] .play-toggle-knob {
-  background: rgb(var(--color-accent));
-  transform: translateX(40px);
-  box-shadow: 0 2px 14px rgba(204, 0, 30, 0.65);
-}
-
-.play-toggle-glyph {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  display: inline-block;
-  width: 15px;
-  height: 15px;
-  background: rgb(var(--color-ink-primary));
+.btn-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  background-color: transparent;
+  color: var(--ink);
+  border: 1px solid var(--border);
   border-radius: 2px;
-  clip-path: polygon(25% 0, 75% 50%, 25% 100%, 25% 51%);
+  font-weight: 500;
   transition:
-    clip-path 0.3s cubic-bezier(0.22, 1, 0.36, 1),
-    background-color 0.2s ease;
+    background-color var(--dur-fast) var(--ease-ui),
+    border-color var(--dur-fast) var(--ease-ui),
+    color var(--dur-fast) var(--ease-ui),
+    transform var(--dur-fast) var(--ease-ui);
 }
 
-.play-toggle-btn[data-playing="true"] .play-toggle-glyph {
-  background: #ffffff;
-  clip-path: polygon(10% 10%, 90% 10%, 90% 90%, 10% 90%);
+.btn-outline:hover:not(:disabled) {
+  background-color: var(--surface-2);
+  border-color: var(--border-strong);
 }
 
-/* ========================================================
-   REDUCED MOTION SUPPORT (prefers-reduced-motion: reduce)
-   ======================================================== */
+.btn-outline:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn-outline:disabled {
+  background-color: var(--bg);
+  color: var(--ink-dim);
+  border-color: var(--border);
+  cursor: not-allowed;
+}
+
+.btn-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--ink-muted);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+  text-decoration-color: var(--border);
+  transition: color var(--dur-fast) var(--ease-ui), text-decoration-color var(--dur-fast) var(--ease-ui);
+}
+
+.btn-link:hover:not(:disabled) {
+  color: var(--ink);
+  text-decoration-color: var(--ink);
+}
+
+/* Transicoes explicitas (sem transition-all) */
+.ui-transition {
+  transition:
+    transform var(--dur-fast) var(--ease-ui),
+    opacity var(--dur-fast) var(--ease-ui),
+    background-color var(--dur-fast) var(--ease-ui),
+    border-color var(--dur-fast) var(--ease-ui),
+    color var(--dur-fast) var(--ease-ui);
+}
+
+.ui-card {
+  background-color: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  border-radius: 2px;
+  transition:
+    background-color var(--dur-mid) var(--ease-ui),
+    border-color var(--dur-mid) var(--ease-ui),
+    transform var(--dur-mid) var(--ease-ui);
+}
+
+.ui-card-interactive:hover {
+  background-color: var(--surface-2);
+  border-color: var(--border-strong);
+}
+
+.modal-scrim {
+  background-color: var(--scrim);
+}
+
+/* Fundo interativo monocromatico discreto */
+.mono-grid-dots {
+  background-image: radial-gradient(var(--dot-subtle) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+.mono-grid-pointer {
+  background: radial-gradient(
+    260px circle at var(--mouse-x, -400px) var(--mouse-y, -400px),
+    var(--dot-active),
+    transparent 65%
+  );
+  opacity: var(--mouse-active, 0);
+  transition: opacity var(--dur-mid) var(--ease-ui);
+}
+
+/* Botao Play/Pause monocromatico */
+.play-toggle-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 2px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--accent);
+  color: var(--accent-ink);
+  cursor: pointer;
+  padding: 0;
+  transition:
+    background-color var(--dur-fast) var(--ease-ui),
+    border-color var(--dur-fast) var(--ease-ui),
+    color var(--dur-fast) var(--ease-ui),
+    transform var(--dur-fast) var(--ease-ui),
+    opacity var(--dur-fast) var(--ease-ui);
+}
+
+.play-toggle-btn:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.play-toggle-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.play-toggle-btn:disabled {
+  background-color: var(--surface-2);
+  color: var(--ink-dim);
+  border-color: var(--border);
+  cursor: not-allowed;
+}
+
+.play-toggle-btn[data-playing='true'] {
+  background-color: var(--bg);
+  color: var(--ink);
+  border-color: var(--border-strong);
+}
+
+.play-toggle-btn[data-playing='true']:hover:not(:disabled) {
+  background-color: var(--surface-2);
+}
+
+/* Barras de equalizador monocromaticas (composited transform scaleY) */
+@keyframes eqPulse {
+  0%,
+  100% {
+    transform: scaleY(0.25);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.eq-bar {
+  display: block;
+  height: 100%;
+  transform-origin: bottom;
+  animation: eqPulse 900ms ease-in-out infinite;
+}
+
+.eq-bar-1 {
+  animation-delay: 0ms;
+}
+
+.eq-bar-2 {
+  animation-delay: 220ms;
+}
+
+.eq-bar-3 {
+  animation-delay: 440ms;
+}
+
+/* Range inputs monocromaticos */
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+input[type='range']::-webkit-slider-runnable-track {
+  height: 2px;
+  background: var(--border);
+  border-radius: 0;
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--ink);
+  border: 1px solid var(--bg);
+  margin-top: -4px;
+  transition: transform var(--dur-fast) var(--ease-ui);
+}
+
+input[type='range']:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+
+input[type='range']::-moz-range-track {
+  height: 2px;
+  background: var(--border);
+  border-radius: 0;
+}
+
+input[type='range']::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--ink);
+  border: 1px solid var(--bg);
+}
+
+/* Scrollbars discretas em preto e cinza */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ink-dim);
+}
+
+/* Respeito total a prefers-reduced-motion */
 @media (prefers-reduced-motion: reduce) {
-  .walrus-conic-ring,
-  .walrus-blob-layer-1,
-  .walrus-blob-layer-2,
-  .walrus-core-pulse,
-  .scene-active-glow {
-    animation: none !important;
-  }
-
-  .escannord-dots-glow,
-  .escannord-ambient-glow {
-    display: none;
-  }
-
-  .taste-card,
-  .taste-btn,
-  .play-toggle-btn,
-  .play-toggle-knob,
-  .play-toggle-glyph {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 
-  .taste-card:hover,
-  .taste-btn:active {
-    transform: none !important;
+  .eq-bar-1 {
+    transform: scaleY(0.45);
+  }
+
+  .eq-bar-2 {
+    transform: scaleY(0.9);
+  }
+
+  .eq-bar-3 {
+    transform: scaleY(0.6);
   }
 }
