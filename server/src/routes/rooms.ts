@@ -1,32 +1,49 @@
 import { Router, type Request, type Response } from 'express';
-import { isValidHostAuth } from '../middleware/auth';
+import rateLimit from 'express-rate-limit';
+import { isValidHostAuth, requireHostAuth } from '../middleware/auth';
 import {
   computeCurrentPosition,
   createNewRoom,
   executeHostCommandAsync,
+  findRoomState,
   getOrLoadRoomState,
-  loadOrCreateRoom,
   persistRoomState,
   touchRoomClient,
 } from '../socket/roomManager';
 
 export const roomsRouter = Router();
 
-// POST /api/rooms/auth - Verify host password or token
-roomsRouter.post('/auth', async (req: Request, res: Response) => {
+// Strict anti-brute-force rate limiter for master password login
+const authRateLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20, // max 20 login attempts per 15 minutes per IP
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: false,
+  message: {
+    valid: false,
+    error: 'Muitas tentativas de autenticação. Aguarde alguns minutos antes de tentar novamente.',
+  },
+});
+
+// POST /api/rooms/auth - Verify universal master password (or room-specific hostToken)
+roomsRouter.post('/auth', authRateLimiter, async (req: Request, res: Response) => {
   try {
     const { password, hostToken, code } = req.body || {};
-    const valid = isValidHostAuth(password, hostToken, code);
+    const roomCode = typeof code === 'string' && code.trim() ? code.trim().toUpperCase() : 'AB12CD';
+    const valid = isValidHostAuth(password, hostToken, roomCode);
     if (!valid) {
       res.status(401).json({
         valid: false,
-        error: 'Senha de anfitrião incorreta.',
+        error: 'Senha universal de mestre incorreta.',
       });
       return;
     }
 
-    const roomCode = typeof code === 'string' && code.trim() ? code.trim().toUpperCase() : 'AB12CD';
-    const { state, hostToken: roomToken } = await getOrLoadRoomState(roomCode);
+    const existing = await findRoomState(roomCode);
+    const { state, hostToken: roomToken } = existing
+      ? existing
+      : await getOrLoadRoomState(roomCode);
     const now = Date.now();
 
     res.json({
@@ -46,13 +63,9 @@ roomsRouter.post('/auth', async (req: Request, res: Response) => {
   }
 });
 
-// POST /api/rooms - Create a new room (returns short code and hostToken)
-roomsRouter.post('/', async (req: Request, res: Response) => {
+// POST /api/rooms - Create a new room (strictly requires universal master password)
+roomsRouter.post('/', requireHostAuth, async (req: Request, res: Response) => {
   try {
-    const password = (req.headers['x-host-password'] as string) || req.body?.password;
-    const token = (req.headers['x-host-token'] as string) || req.body?.hostToken;
-
-    // Allow creating a room with valid password/token OR generate a new room token directly
     const customCode =
       typeof req.body?.code === 'string' && /^[A-Za-z0-9]{4,10}$/.test(req.body.code.trim())
         ? req.body.code.trim().toUpperCase()
@@ -60,12 +73,6 @@ roomsRouter.post('/', async (req: Request, res: Response) => {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : undefined;
 
     if (customCode) {
-      if (!isValidHostAuth(password, token, customCode)) {
-        res.status(401).json({
-          error: 'Informe a senha do anfitrião para criar ou assumir uma sala com código personalizado.',
-        });
-        return;
-      }
       const { state, hostToken } = await getOrLoadRoomState(customCode, name);
       res.status(201).json({
         state,
@@ -88,7 +95,7 @@ roomsRouter.post('/', async (req: Request, res: Response) => {
   }
 });
 
-// GET /api/rooms/:code - Fetch room state & record active listener heartbeat
+// GET /api/rooms/:code - Fetch existing room state (returns 404 for unknown rooms; never creates phantom rooms)
 roomsRouter.get('/:code', async (req: Request, res: Response) => {
   try {
     const code = req.params.code.trim().toUpperCase();
@@ -96,16 +103,27 @@ roomsRouter.get('/:code', async (req: Request, res: Response) => {
     const password = req.headers['x-host-password'] as string | undefined;
     const token = req.headers['x-host-token'] as string | undefined;
 
-    const { state, hostToken } = await getOrLoadRoomState(code);
-    const listenerCount = touchRoomClient(code, clientId);
-    state.listenerCount = listenerCount;
+    const found = await findRoomState(code);
+    if (!found) {
+      res.status(404).json({
+        error: `Sala "${code}" não encontrada. Verifique o código com o mestre.`,
+        notFound: true,
+      });
+      return;
+    }
+
+    const { state, hostToken } = found;
     const isHost = isValidHostAuth(password, token, code);
+    const presence = touchRoomClient(code, clientId, isHost);
+    state.listenerCount = presence.listenerCount;
+    state.hostOnline = presence.hostOnline;
     const now = Date.now();
 
     res.json({
       state: {
         ...state,
-        listenerCount,
+        listenerCount: presence.listenerCount,
+        hostOnline: presence.hostOnline,
         positionSec: computeCurrentPosition(state, now),
         updatedAt: now,
         serverNow: now,
@@ -137,7 +155,7 @@ roomsRouter.post('/:code/command', async (req: Request, res: Response) => {
     );
 
     if (!result.ok) {
-      res.status(401).json(result);
+      res.status(result.notFound ? 404 : 401).json(result);
       return;
     }
 

@@ -1,12 +1,39 @@
 import crypto from 'crypto';
 import type { Server, Socket } from 'socket.io';
 import { Redis } from '@upstash/redis';
-import { db, getPlaylistById, getSceneById, getTrackById } from '../db/database';
+import {
+  db,
+  getPlaylistById,
+  getSceneById,
+  getTrackById,
+  notifyDbChanged,
+} from '../db/database';
 import { isValidHostAuth } from '../middleware/auth';
-import type { RepeatMode, RoomPlaybackState, Track } from '../types';
+import type {
+  ActiveSceneSummary,
+  RepeatMode,
+  RoomPlaybackState,
+  Track,
+} from '../types';
 
 let redisClient: Redis | null = null;
 let redisInitialized = false;
+
+const REDIS_KEY_PREFIX = process.env.REDIS_KEY_PREFIX || '';
+const REDIS_ROOM_TTL_SEC = 24 * 60 * 60; // 24 hours TTL for room snapshots in Redis
+const ACTIVE_ROOM_IDLE_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours idle eviction from RAM
+const HTTP_CLIENT_TTL_MS = 15 * 1000; // 15 seconds HTTP heartbeat window
+const PRESENCE_SWEEP_INTERVAL_MS = 5 * 1000; // 5 seconds periodic sweep
+const SOCKET_CMD_WINDOW_MS = 5 * 1000;
+const SOCKET_CMD_MAX_IN_WINDOW = 45; // allows smooth volume/seek drags while blocking spam
+
+function redisRoomKey(code: string): string {
+  return `${REDIS_KEY_PREFIX}room:${code}`;
+}
+
+function redisRoomTokenKey(code: string): string {
+  return `${REDIS_KEY_PREFIX}room_token:${code}`;
+}
 
 export function getRedisClient(): Redis | null {
   if (redisInitialized) return redisClient;
@@ -14,7 +41,7 @@ export function getRedisClient(): Redis | null {
   try {
     const hasEnv = Boolean(
       (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) ||
-      (process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN)
+        (process.env.KV_REST_API_URL && process.env.KV_REST_API_TOKEN)
     );
     if (hasEnv) {
       redisClient = Redis.fromEnv();
@@ -26,10 +53,29 @@ export function getRedisClient(): Redis | null {
   return redisClient;
 }
 
+interface SocketPresenceEntry {
+  isHost: boolean;
+  clientId?: string;
+}
+
+interface HttpPresenceEntry {
+  lastSeen: number;
+  isHost: boolean;
+}
+
+export interface RoomPresence {
+  listenerCount: number;
+  hostOnline: boolean;
+}
+
 const activeRooms = new Map<string, RoomPlaybackState>();
-const roomSockets = new Map<string, Set<string>>();
-const roomHttpClients = new Map<string, Map<string, number>>();
+const roomLastActivity = new Map<string, number>();
+const roomSockets = new Map<string, Map<string, SocketPresenceEntry>>();
+const roomHttpClients = new Map<string, Map<string, HttpPresenceEntry>>();
+const roomLastBroadcastPresence = new Map<string, RoomPresence>();
+const roomAdvanceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let ioInstance: Server | null = null;
+let presenceSweepTimer: ReturnType<typeof setInterval> | null = null;
 
 export interface HostCommandPayload {
   code?: string;
@@ -52,8 +98,10 @@ export interface HostCommandPayload {
     | 'set_ambient'
     | 'sync_heartbeat';
   positionSec?: number;
+  durationSec?: number;
   trackId?: string;
   playlistId?: string;
+  startIndex?: number;
   sceneId?: string;
   volume?: number;
   shuffle?: boolean;
@@ -64,23 +112,276 @@ export interface HostCommandPayload {
   ambientVolume?: number;
 }
 
-export function touchRoomClient(code: string, clientId?: string): number {
+export function buildActiveSceneSummary(sceneId: string | null): ActiveSceneSummary | null {
+  if (!sceneId) return null;
+  const scene = getSceneById(sceneId);
+  if (!scene) return null;
+  return {
+    id: scene.id,
+    name: scene.name,
+    emoji: scene.emoji,
+    color: scene.color,
+  };
+}
+
+/**
+ * Computes deduplicated presence for a room:
+ * - `hostOnline`: true if any active socket or fresh HTTP client is authenticated as host.
+ * - `listenerCount`: count of non-host active sockets + fresh non-host HTTP clients not already connected via socket.
+ * The host is NEVER counted inside `listenerCount`.
+ */
+export function computeRoomPresence(code: string, now = Date.now()): RoomPresence {
   const upperCode = code.trim().toUpperCase();
-  const now = Date.now();
-  if (!roomHttpClients.has(upperCode)) {
-    roomHttpClients.set(upperCode, new Map());
-  }
-  const clientMap = roomHttpClients.get(upperCode)!;
-  if (clientId && clientId.trim()) {
-    clientMap.set(clientId.trim(), now);
-  }
-  for (const [id, lastSeen] of clientMap.entries()) {
-    if (now - lastSeen > 15000) {
-      clientMap.delete(id);
+  const socketMap = roomSockets.get(upperCode);
+  const httpMap = roomHttpClients.get(upperCode);
+
+  let hostOnline = false;
+  let listenerCount = 0;
+  const connectedSocketClientIds = new Set<string>();
+
+  if (socketMap) {
+    for (const meta of socketMap.values()) {
+      if (meta.clientId) connectedSocketClientIds.add(meta.clientId);
+      if (meta.isHost) {
+        hostOnline = true;
+      } else {
+        listenerCount += 1;
+      }
     }
   }
-  const socketCount = roomSockets.get(upperCode)?.size || 0;
-  return Math.max(socketCount, clientMap.size, clientId ? 1 : 0);
+
+  if (httpMap) {
+    for (const [cid, entry] of httpMap.entries()) {
+      if (now - entry.lastSeen > HTTP_CLIENT_TTL_MS) {
+        httpMap.delete(cid);
+        continue;
+      }
+      if (connectedSocketClientIds.has(cid)) {
+        // Already tracked via live WebSocket — remove duplicate HTTP entry
+        httpMap.delete(cid);
+        continue;
+      }
+      if (entry.isHost) {
+        hostOnline = true;
+      } else {
+        listenerCount += 1;
+      }
+    }
+    if (httpMap.size === 0) {
+      roomHttpClients.delete(upperCode);
+    }
+  }
+
+  return { listenerCount, hostOnline };
+}
+
+function broadcastPresenceIfChanged(code: string, force = false): RoomPresence {
+  const upperCode = code.trim().toUpperCase();
+  const presence = computeRoomPresence(upperCode);
+  const prev = roomLastBroadcastPresence.get(upperCode);
+
+  const state = activeRooms.get(upperCode);
+  if (state) {
+    state.listenerCount = presence.listenerCount;
+    state.hostOnline = presence.hostOnline;
+  }
+
+  const changed =
+    force ||
+    !prev ||
+    prev.listenerCount !== presence.listenerCount ||
+    prev.hostOnline !== presence.hostOnline;
+
+  if (changed) {
+    roomLastBroadcastPresence.set(upperCode, presence);
+    if (ioInstance) {
+      ioInstance.to(upperCode).emit('room:listeners', {
+        code: upperCode,
+        listenerCount: presence.listenerCount,
+        hostOnline: presence.hostOnline,
+      });
+    }
+  }
+
+  return presence;
+}
+
+export function touchRoomClient(
+  code: string,
+  clientId?: string,
+  isHost = false
+): RoomPresence {
+  const upperCode = code.trim().toUpperCase();
+  const now = Date.now();
+  roomLastActivity.set(upperCode, now);
+
+  if (clientId && clientId.trim()) {
+    const cleanId = clientId.trim();
+    // Only register HTTP presence if this clientId is not already connected via WebSocket
+    const socketMap = roomSockets.get(upperCode);
+    let hasLiveSocket = false;
+    if (socketMap) {
+      for (const meta of socketMap.values()) {
+        if (meta.clientId === cleanId) {
+          hasLiveSocket = true;
+          break;
+        }
+      }
+    }
+    if (!hasLiveSocket) {
+      if (!roomHttpClients.has(upperCode)) {
+        roomHttpClients.set(upperCode, new Map());
+      }
+      roomHttpClients.get(upperCode)!.set(cleanId, { lastSeen: now, isHost });
+    }
+  }
+
+  return broadcastPresenceIfChanged(upperCode);
+}
+
+function startPresenceAndEvictionSweep(): void {
+  if (presenceSweepTimer) return;
+  presenceSweepTimer = setInterval(() => {
+    const now = Date.now();
+
+    // 1. Sweep expired HTTP clients and re-broadcast changed listener counts
+    const roomsToCheck = new Set<string>([
+      ...roomHttpClients.keys(),
+      ...roomLastBroadcastPresence.keys(),
+    ]);
+    for (const code of roomsToCheck) {
+      const presence = broadcastPresenceIfChanged(code);
+      const hasSockets = (roomSockets.get(code)?.size || 0) > 0;
+      const hasHttp = (roomHttpClients.get(code)?.size || 0) > 0;
+      if (!hasSockets && !hasHttp && !presence.hostOnline && presence.listenerCount === 0) {
+        roomLastBroadcastPresence.delete(code);
+      }
+    }
+
+    // 2. Evict long-idle rooms from in-memory activeRooms Map (never evict rooms with active listeners or playing timers)
+    for (const [code, state] of activeRooms.entries()) {
+      const hasSockets = (roomSockets.get(code)?.size || 0) > 0;
+      const hasHttp = (roomHttpClients.get(code)?.size || 0) > 0;
+      const lastAct = roomLastActivity.get(code) ?? state.updatedAt ?? 0;
+      if (!hasSockets && !hasHttp && now - lastAct > ACTIVE_ROOM_IDLE_TTL_MS) {
+        clearRoomAutoAdvanceTimer(code);
+        activeRooms.delete(code);
+        roomLastActivity.delete(code);
+      }
+    }
+  }, PRESENCE_SWEEP_INTERVAL_MS);
+
+  // Do not keep Node process alive solely because of the sweep timer (helpful for tests)
+  if (typeof presenceSweepTimer.unref === 'function') {
+    presenceSweepTimer.unref();
+  }
+}
+
+function clearRoomAutoAdvanceTimer(code: string): void {
+  const upperCode = code.trim().toUpperCase();
+  const existing = roomAdvanceTimers.get(upperCode);
+  if (existing) {
+    clearTimeout(existing);
+    roomAdvanceTimers.delete(upperCode);
+  }
+}
+
+function advanceQueueInPlace(state: RoomPlaybackState, now: number, isAutoAdvance: boolean): boolean {
+  if (state.queue.length === 0) return false;
+
+  if (state.repeatMode === 'track' && isAutoAdvance) {
+    state.positionSec = 0;
+    state.isPlaying = true;
+    state.updatedAt = now;
+    return true;
+  }
+
+  if (state.shuffle && state.queue.length > 1) {
+    let nextIdx = state.currentIndex;
+    while (nextIdx === state.currentIndex) {
+      nextIdx = crypto.randomInt(0, state.queue.length);
+    }
+    state.currentIndex = nextIdx;
+    state.currentTrack = state.queue[nextIdx];
+    state.positionSec = 0;
+    state.isPlaying = true;
+    state.updatedAt = now;
+    return true;
+  }
+
+  const isLast = state.currentIndex >= state.queue.length - 1;
+  if (isLast && state.repeatMode === 'none') {
+    state.isPlaying = false;
+    state.positionSec = 0;
+    state.updatedAt = now;
+    return true;
+  }
+
+  state.currentIndex = (state.currentIndex + 1) % state.queue.length;
+  state.currentTrack = state.queue[state.currentIndex];
+  state.positionSec = 0;
+  state.isPlaying = true;
+  state.updatedAt = now;
+  return true;
+}
+
+/**
+ * Schedules a server-side auto-advance timer whenever a room is playing a track
+ * with a known positive durationSec. This keeps the room advancing even if the
+ * host disconnects or puts their tab in the background.
+ */
+export function scheduleRoomAutoAdvance(state: RoomPlaybackState): void {
+  const upperCode = state.code.trim().toUpperCase();
+  clearRoomAutoAdvanceTimer(upperCode);
+
+  if (!state.isPlaying || !state.currentTrack) return;
+  const dur = state.currentTrack.durationSec;
+  if (!Number.isFinite(dur) || dur <= 0) return;
+
+  const currentPos = computeCurrentPosition(state);
+  const remainingSec = Math.max(0, dur - currentPos);
+  // Add a small 450ms cushion so the host's own onEnded/crossfade still leads when online
+  const delayMs = Math.max(300, Math.round(remainingSec * 1000) + 450);
+
+  const timer = setTimeout(() => {
+    roomAdvanceTimers.delete(upperCode);
+    const live = activeRooms.get(upperCode);
+    if (!live || !live.isPlaying || !live.currentTrack) return;
+
+    // Verify we are actually at/past the end of the track (guard against stale seek/pause)
+    const now = Date.now();
+    const livePos = computeCurrentPosition(live, now);
+    if (live.currentTrack.durationSec > 0 && livePos < live.currentTrack.durationSec - 0.5) {
+      scheduleRoomAutoAdvance(live);
+      return;
+    }
+
+    const advanced = advanceQueueInPlace(live, now, true);
+    if (!advanced) return;
+
+    live.stateVersion = (live.stateVersion || 0) + 1;
+    const presence = computeRoomPresence(upperCode, now);
+    live.listenerCount = presence.listenerCount;
+    live.hostOnline = presence.hostOnline;
+    live.activeSceneSummary = buildActiveSceneSummary(live.activeSceneId);
+
+    persistRoomState(live);
+    scheduleRoomAutoAdvance(live);
+
+    if (ioInstance) {
+      ioInstance.to(upperCode).emit('room:state', {
+        ...live,
+        positionSec: computeCurrentPosition(live, now),
+        updatedAt: now,
+        serverNow: now,
+      });
+    }
+  }, delayMs);
+
+  if (typeof timer.unref === 'function') {
+    timer.unref();
+  }
+  roomAdvanceTimers.set(upperCode, timer);
 }
 
 function generateShortRoomCode(): string {
@@ -110,10 +411,65 @@ export function computeCurrentPosition(state: RoomPlaybackState, now = Date.now(
   return pos;
 }
 
-export function loadOrCreateRoom(code: string, name?: string): {
+function hydrateRoomState(
+  upperCode: string,
+  rowName: string,
+  parsed: Partial<RoomPlaybackState>
+): RoomPlaybackState {
+  const refreshedTrack = parsed.currentTrack ? getTrackById(parsed.currentTrack.id) : null;
+  const refreshedAmbient = parsed.ambientTrack ? getTrackById(parsed.ambientTrack.id) : null;
+  const refreshedQueue = Array.isArray(parsed.queue)
+    ? parsed.queue
+        .map((t) => getTrackById(t.id))
+        .filter((t): t is Track => t !== null)
+    : [];
+
+  const fallbackPlaylist =
+    refreshedQueue.length === 0 && parsed.activePlaylistId
+      ? getPlaylistById(parsed.activePlaylistId)
+      : null;
+  const finalQueue =
+    refreshedQueue.length > 0
+      ? refreshedQueue
+      : fallbackPlaylist?.tracks || parsed.queue || [];
+
+  const activeSceneId = parsed.activeSceneId ?? null;
+  const presence = computeRoomPresence(upperCode);
+  const now = Date.now();
+
+  return {
+    code: upperCode,
+    name: rowName || parsed.name || `Sala ${upperCode}`,
+    stateVersion: typeof parsed.stateVersion === 'number' && parsed.stateVersion > 0 ? parsed.stateVersion : 1,
+    activeSceneId,
+    activeSceneSummary: buildActiveSceneSummary(activeSceneId) || parsed.activeSceneSummary || null,
+    activePlaylistId: parsed.activePlaylistId ?? null,
+    currentTrack: refreshedTrack || parsed.currentTrack || finalQueue[0] || null,
+    queue: finalQueue,
+    currentIndex: typeof parsed.currentIndex === 'number' ? parsed.currentIndex : 0,
+    isPlaying: Boolean(parsed.isPlaying),
+    positionSec: typeof parsed.positionSec === 'number' && parsed.positionSec >= 0 ? parsed.positionSec : 0,
+    updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : now,
+    serverNow: now,
+    volume: typeof parsed.volume === 'number' ? parsed.volume : 0.85,
+    shuffle: Boolean(parsed.shuffle),
+    repeatMode: parsed.repeatMode || 'playlist',
+    crossfadeSec: typeof parsed.crossfadeSec === 'number' ? parsed.crossfadeSec : 3,
+    ambientTrack: refreshedAmbient || parsed.ambientTrack || null,
+    ambientIsPlaying: Boolean(parsed.ambientIsPlaying),
+    ambientVolume: typeof parsed.ambientVolume === 'number' ? parsed.ambientVolume : 0.35,
+    hostOnline: presence.hostOnline,
+    listenerCount: presence.listenerCount,
+  };
+}
+
+/**
+ * Finds an existing room synchronously in RAM or SQLite WITHOUT creating phantom rooms.
+ */
+export function findExistingRoomSync(code: string): {
   state: RoomPlaybackState;
   hostToken: string;
-} {
+} | null {
   const upperCode = code.trim().toUpperCase();
   const row = db
     .prepare('SELECT code, name, host_token, state_json FROM rooms WHERE code = ?')
@@ -121,60 +477,97 @@ export function loadOrCreateRoom(code: string, name?: string): {
     | { code: string; name: string; host_token: string; state_json: string }
     | undefined;
 
+  if (!row) return null;
+
   let state = activeRooms.get(upperCode);
-  if (!state && row) {
+  if (!state) {
     try {
-      const parsed = JSON.parse(row.state_json) as RoomPlaybackState;
-      // Refresh track references from DB in case metadata was edited
-      const refreshedTrack = parsed.currentTrack ? getTrackById(parsed.currentTrack.id) : null;
-      const refreshedAmbient = parsed.ambientTrack ? getTrackById(parsed.ambientTrack.id) : null;
-      const refreshedQueue = Array.isArray(parsed.queue)
-        ? parsed.queue
-            .map((t) => getTrackById(t.id))
-            .filter((t): t is Track => t !== null)
-        : [];
-
-      const fallbackPlaylist =
-        refreshedQueue.length === 0 && parsed.activePlaylistId
-          ? getPlaylistById(parsed.activePlaylistId)
-          : null;
-      const finalQueue =
-        refreshedQueue.length > 0
-          ? refreshedQueue
-          : fallbackPlaylist?.tracks || parsed.queue || [];
-
-      state = {
-        ...parsed,
-        code: upperCode,
-        name: row.name,
-        currentTrack: refreshedTrack || parsed.currentTrack || finalQueue[0] || null,
-        ambientTrack: refreshedAmbient || parsed.ambientTrack,
-        queue: finalQueue,
-        serverNow: Date.now(),
-        listenerCount: roomSockets.get(upperCode)?.size || 0,
-      };
+      const parsed = JSON.parse(row.state_json) as Partial<RoomPlaybackState>;
+      state = hydrateRoomState(upperCode, row.name, parsed);
       activeRooms.set(upperCode, state);
+      scheduleRoomAutoAdvance(state);
     } catch {
-      // Fallback if state_json is corrupted
+      return null;
     }
   }
 
-  if (state && row) {
-    state.listenerCount = roomSockets.get(upperCode)?.size || 0;
-    state.serverNow = Date.now();
-    return { state, hostToken: row.host_token };
+  const presence = computeRoomPresence(upperCode);
+  state.listenerCount = presence.listenerCount;
+  state.hostOnline = presence.hostOnline;
+  state.activeSceneSummary = buildActiveSceneSummary(state.activeSceneId) || state.activeSceneSummary;
+  state.serverNow = Date.now();
+  roomLastActivity.set(upperCode, Date.now());
+  return { state, hostToken: row.host_token };
+}
+
+/**
+ * Finds an existing room across RAM, Redis, and SQLite WITHOUT auto-creating unknown rooms.
+ * Returns null if the room does not exist (caller returns 404).
+ */
+export async function findRoomState(
+  code: string
+): Promise<{ state: RoomPlaybackState; hostToken: string } | null> {
+  const upperCode = code.trim().toUpperCase();
+  const local = findExistingRoomSync(upperCode);
+  if (local) return local;
+
+  const redis = getRedisClient();
+  if (redis) {
+    try {
+      const cached = await redis.get<string | RoomPlaybackState>(redisRoomKey(upperCode));
+      if (cached) {
+        const parsed: Partial<RoomPlaybackState> =
+          typeof cached === 'string' ? JSON.parse(cached) : cached;
+        const hydrated = hydrateRoomState(upperCode, parsed.name || `Sala ${upperCode}`, parsed);
+        let token = await redis.get<string>(redisRoomTokenKey(upperCode));
+        if (!token) {
+          token = `tok_${crypto.randomBytes(18).toString('hex')}`;
+          await redis.set(redisRoomTokenKey(upperCode), token, { ex: REDIS_ROOM_TTL_SEC });
+        }
+
+        // Mirror into local SQLite so room-scoped hostToken validation works locally
+        db.prepare(`
+          INSERT OR REPLACE INTO rooms (code, name, host_token, state_json, created_at)
+          VALUES (?, ?, ?, ?, ?)
+        `).run(upperCode, hydrated.name, token, JSON.stringify(hydrated), new Date().toISOString());
+
+        activeRooms.set(upperCode, hydrated);
+        roomLastActivity.set(upperCode, Date.now());
+        scheduleRoomAutoAdvance(hydrated);
+        return { state: hydrated, hostToken: token };
+      }
+    } catch (err) {
+      console.warn('[Redis] Erro ao buscar sala no Redis:', err);
+    }
   }
+
+  return null;
+}
+
+/**
+ * Loads an existing room or creates a brand-new room (ONLY call from authenticated room creation / seed).
+ */
+export function loadOrCreateRoom(code: string, name?: string): {
+  state: RoomPlaybackState;
+  hostToken: string;
+} {
+  const upperCode = code.trim().toUpperCase();
+  const existing = findExistingRoomSync(upperCode);
+  if (existing) return existing;
 
   // Create new room
   const hostToken = `tok_${crypto.randomBytes(18).toString('hex')}`;
   const defaultPlaylist = getPlaylistById('playlist-exploracao');
   const firstTrack = defaultPlaylist?.tracks[0] || null;
   const now = Date.now();
+  const presence = computeRoomPresence(upperCode, now);
 
   const newState: RoomPlaybackState = {
     code: upperCode,
     name: name?.trim() || `Sala ${upperCode}`,
+    stateVersion: 1,
     activeSceneId: 'scene-floresta',
+    activeSceneSummary: buildActiveSceneSummary('scene-floresta'),
     activePlaylistId: defaultPlaylist?.id || null,
     currentTrack: firstTrack,
     queue: defaultPlaylist?.tracks || [],
@@ -190,7 +583,8 @@ export function loadOrCreateRoom(code: string, name?: string): {
     ambientTrack: null,
     ambientIsPlaying: false,
     ambientVolume: 0.35,
-    listenerCount: roomSockets.get(upperCode)?.size || 0,
+    hostOnline: presence.hostOnline,
+    listenerCount: presence.listenerCount,
   };
 
   db.prepare(`
@@ -199,6 +593,7 @@ export function loadOrCreateRoom(code: string, name?: string): {
   `).run(upperCode, newState.name, hostToken, JSON.stringify(newState), new Date().toISOString());
 
   activeRooms.set(upperCode, newState);
+  roomLastActivity.set(upperCode, now);
   return { state: newState, hostToken };
 }
 
@@ -211,8 +606,11 @@ export function createNewRoom(name?: string): {
 }
 
 export function persistRoomState(state: RoomPlaybackState): void {
-  state.serverNow = Date.now();
+  const now = Date.now();
+  state.serverNow = now;
   activeRooms.set(state.code, state);
+  roomLastActivity.set(state.code, now);
+
   db.prepare('UPDATE rooms SET state_json = ?, name = ? WHERE code = ?').run(
     JSON.stringify(state),
     state.name,
@@ -221,9 +619,11 @@ export function persistRoomState(state: RoomPlaybackState): void {
 
   const redis = getRedisClient();
   if (redis) {
-    redis.set(`room:${state.code}`, JSON.stringify(state)).catch((err) => {
-      console.warn('[Redis] Erro ao persistir sala:', err);
-    });
+    redis
+      .set(redisRoomKey(state.code), JSON.stringify(state), { ex: REDIS_ROOM_TTL_SEC })
+      .catch((err) => {
+        console.warn('[Redis] Erro ao persistir sala:', err);
+      });
   }
 }
 
@@ -232,36 +632,19 @@ export async function getOrLoadRoomState(
   name?: string
 ): Promise<{ state: RoomPlaybackState; hostToken: string }> {
   const upperCode = code.trim().toUpperCase();
-  const redis = getRedisClient();
-
-  if (redis) {
-    try {
-      const cached = await redis.get<string | RoomPlaybackState>(`room:${upperCode}`);
-      if (cached) {
-        const parsed: RoomPlaybackState =
-          typeof cached === 'string' ? JSON.parse(cached) : cached;
-        activeRooms.set(upperCode, parsed);
-
-        let token = await redis.get<string>(`room_token:${upperCode}`);
-        if (!token) {
-          const row = db
-            .prepare('SELECT host_token FROM rooms WHERE code = ?')
-            .get(upperCode) as { host_token: string } | undefined;
-          token = row?.host_token || `tok_${crypto.randomBytes(18).toString('hex')}`;
-          await redis.set(`room_token:${upperCode}`, token);
-        }
-        return { state: parsed, hostToken: token };
-      }
-    } catch (err) {
-      console.warn('[Redis] Erro ao buscar sala no Redis:', err);
-    }
-  }
+  const found = await findRoomState(upperCode);
+  if (found) return found;
 
   const result = loadOrCreateRoom(upperCode, name);
+  const redis = getRedisClient();
   if (redis) {
     try {
-      await redis.set(`room:${upperCode}`, JSON.stringify(result.state));
-      await redis.set(`room_token:${upperCode}`, result.hostToken);
+      await redis.set(redisRoomKey(upperCode), JSON.stringify(result.state), {
+        ex: REDIS_ROOM_TTL_SEC,
+      });
+      await redis.set(redisRoomTokenKey(upperCode), result.hostToken, {
+        ex: REDIS_ROOM_TTL_SEC,
+      });
     } catch {}
   }
   return result;
@@ -271,15 +654,19 @@ export async function executeHostCommandAsync(
   payload: HostCommandPayload,
   defaultRoomCode = 'AB12CD',
   senderSocketId?: string
-): Promise<{ ok: boolean; error?: string; state?: RoomPlaybackState }> {
+): Promise<{ ok: boolean; error?: string; notFound?: boolean; state?: RoomPlaybackState }> {
   const code = (payload?.code || defaultRoomCode || 'AB12CD').trim().toUpperCase();
-  const { state: currentLoadedState } = await getOrLoadRoomState(code);
-  activeRooms.set(code, currentLoadedState);
+  const found = await findRoomState(code);
+  if (!found) {
+    return {
+      ok: false,
+      notFound: true,
+      error: `Sala "${code}" não encontrada.`,
+    };
+  }
+  activeRooms.set(code, found.state);
 
   const result = executeHostCommand(payload, defaultRoomCode, senderSocketId);
-  if (result.ok && result.state) {
-    persistRoomState(result.state);
-  }
   return result;
 }
 
@@ -287,17 +674,28 @@ export function executeHostCommand(
   payload: HostCommandPayload,
   defaultRoomCode = 'AB12CD',
   senderSocketId?: string
-): { ok: boolean; error?: string; state?: RoomPlaybackState } {
+): { ok: boolean; error?: string; notFound?: boolean; state?: RoomPlaybackState } {
   const code = (payload?.code || defaultRoomCode || 'AB12CD').trim().toUpperCase();
-  if (!isValidHostAuth(payload?.password, payload?.hostToken, code)) {
+  const found = findExistingRoomSync(code);
+  if (!found) {
     return {
       ok: false,
-      error: 'Apenas o anfitrião autenticado pode controlar a reprodução da sala.',
+      notFound: true,
+      error: `Sala "${code}" não encontrada.`,
     };
   }
 
-  const { state } = loadOrCreateRoom(code);
+  if (!isValidHostAuth(payload?.password, payload?.hostToken, code)) {
+    return {
+      ok: false,
+      error: 'Apenas o mestre autenticado pode controlar a reprodução desta sala.',
+    };
+  }
+
+  const { state } = found;
   const now = Date.now();
+  let shouldPersist = true;
+  let shouldRescheduleAutoAdvance = false;
 
   switch (payload.action) {
     case 'play': {
@@ -310,6 +708,7 @@ export function executeHostCommand(
       }
       state.isPlaying = true;
       state.updatedAt = now;
+      shouldRescheduleAutoAdvance = true;
       break;
     }
 
@@ -320,12 +719,14 @@ export function executeHostCommand(
           : computeCurrentPosition(state, now);
       state.isPlaying = false;
       state.updatedAt = now;
+      shouldRescheduleAutoAdvance = true;
       break;
     }
 
     case 'seek': {
       state.positionSec = Math.max(0, Number(payload.positionSec) || 0);
       state.updatedAt = now;
+      shouldRescheduleAutoAdvance = true;
       break;
     }
 
@@ -344,6 +745,7 @@ export function executeHostCommand(
           state.positionSec = 0;
           state.isPlaying = true;
           state.updatedAt = now;
+          shouldRescheduleAutoAdvance = true;
         }
       }
       break;
@@ -353,13 +755,18 @@ export function executeHostCommand(
       if (payload.playlistId) {
         const pl = getPlaylistById(payload.playlistId);
         if (pl) {
+          const safeIndex =
+            typeof payload.startIndex === 'number' && Number.isInteger(payload.startIndex)
+              ? Math.max(0, Math.min(payload.startIndex, Math.max(0, pl.tracks.length - 1)))
+              : 0;
           state.activePlaylistId = pl.id;
           state.queue = pl.tracks;
-          state.currentIndex = 0;
-          state.currentTrack = pl.tracks[0] || null;
+          state.currentIndex = safeIndex;
+          state.currentTrack = pl.tracks[safeIndex] || null;
           state.positionSec = 0;
           state.isPlaying = pl.tracks.length > 0;
           state.updatedAt = now;
+          shouldRescheduleAutoAdvance = true;
         }
       }
       break;
@@ -370,6 +777,12 @@ export function executeHostCommand(
         const scene = getSceneById(payload.sceneId);
         if (scene) {
           state.activeSceneId = scene.id;
+          state.activeSceneSummary = {
+            id: scene.id,
+            name: scene.name,
+            emoji: scene.emoji,
+            color: scene.color,
+          };
           if (scene.playlistId) {
             const pl = getPlaylistById(scene.playlistId);
             if (pl) {
@@ -380,6 +793,7 @@ export function executeHostCommand(
               state.positionSec = 0;
               state.isPlaying = pl.tracks.length > 0;
               state.updatedAt = now;
+              shouldRescheduleAutoAdvance = true;
             }
           }
           if (scene.ambientTrackId) {
@@ -399,34 +813,8 @@ export function executeHostCommand(
 
     case 'next': {
       if (state.queue.length > 0) {
-        if (state.repeatMode === 'track' && payload.positionSec !== undefined) {
-          state.positionSec = 0;
-          state.isPlaying = true;
-          state.updatedAt = now;
-        } else if (state.shuffle && state.queue.length > 1) {
-          let nextIdx = state.currentIndex;
-          while (nextIdx === state.currentIndex) {
-            nextIdx = crypto.randomInt(0, state.queue.length);
-          }
-          state.currentIndex = nextIdx;
-          state.currentTrack = state.queue[nextIdx];
-          state.positionSec = 0;
-          state.isPlaying = true;
-          state.updatedAt = now;
-        } else {
-          const isLast = state.currentIndex >= state.queue.length - 1;
-          if (isLast && state.repeatMode === 'none') {
-            state.isPlaying = false;
-            state.positionSec = 0;
-            state.updatedAt = now;
-          } else {
-            state.currentIndex = (state.currentIndex + 1) % state.queue.length;
-            state.currentTrack = state.queue[state.currentIndex];
-            state.positionSec = 0;
-            state.isPlaying = true;
-            state.updatedAt = now;
-          }
-        }
+        advanceQueueInPlace(state, now, payload.positionSec !== undefined);
+        shouldRescheduleAutoAdvance = true;
       }
       break;
     }
@@ -445,6 +833,7 @@ export function executeHostCommand(
           state.isPlaying = true;
           state.updatedAt = now;
         }
+        shouldRescheduleAutoAdvance = true;
       }
       break;
     }
@@ -465,6 +854,7 @@ export function executeHostCommand(
     case 'set_repeat': {
       if (payload.repeatMode && ['none', 'track', 'playlist'].includes(payload.repeatMode)) {
         state.repeatMode = payload.repeatMode;
+        shouldRescheduleAutoAdvance = true;
       }
       break;
     }
@@ -498,16 +888,61 @@ export function executeHostCommand(
     }
 
     case 'sync_heartbeat': {
+      shouldPersist = false; // Never hammer SQLite/Redis every 5s on heartbeats
       if (typeof payload.positionSec === 'number' && payload.positionSec >= 0) {
         state.positionSec = payload.positionSec;
         state.updatedAt = now;
+      }
+      // Persist discovered YouTube duration once so computeCurrentPosition caps properly and server auto-advance works
+      if (
+        typeof payload.durationSec === 'number' &&
+        Number.isFinite(payload.durationSec) &&
+        payload.durationSec > 1 &&
+        state.currentTrack
+      ) {
+        const roundedDur = Math.round(payload.durationSec);
+        if (Math.abs((state.currentTrack.durationSec || 0) - roundedDur) >= 2) {
+          const wasZero = !state.currentTrack.durationSec || state.currentTrack.durationSec <= 0;
+          state.currentTrack = { ...state.currentTrack, durationSec: roundedDur };
+          state.queue = state.queue.map((t) =>
+            t.id === state.currentTrack!.id ? { ...t, durationSec: roundedDur } : t
+          );
+          try {
+            db.prepare('UPDATE tracks SET duration_sec = ? WHERE id = ?').run(
+              roundedDur,
+              state.currentTrack.id
+            );
+            if (wasZero) {
+              notifyDbChanged();
+            }
+          } catch (err) {
+            console.warn('[RoomManager] Aviso ao salvar durationSec da faixa:', err);
+          }
+          shouldRescheduleAutoAdvance = true;
+        }
       }
       break;
     }
   }
 
-  state.listenerCount = touchRoomClient(code, payload.clientId);
-  persistRoomState(state);
+  state.stateVersion = (state.stateVersion || 0) + 1;
+  state.activeSceneSummary = buildActiveSceneSummary(state.activeSceneId);
+
+  const presence = touchRoomClient(code, payload.clientId, true);
+  state.listenerCount = presence.listenerCount;
+  state.hostOnline = presence.hostOnline;
+
+  if (shouldPersist) {
+    persistRoomState(state);
+  } else {
+    state.serverNow = now;
+    activeRooms.set(state.code, state);
+    roomLastActivity.set(state.code, now);
+  }
+
+  if (shouldRescheduleAutoAdvance) {
+    scheduleRoomAutoAdvance(state);
+  }
 
   const broadcastState: RoomPlaybackState = {
     ...state,
@@ -529,10 +964,25 @@ export function executeHostCommand(
 
 export function setupSocketServer(io: Server): void {
   ioInstance = io;
+  startPresenceAndEvictionSweep();
+
   io.on('connection', (socket: Socket) => {
     let joinedRoomCode: string | null = null;
+    const cmdTimestamps: number[] = [];
 
-    // NTP-style clock ping/pong for latency compensation
+    const isThrottled = (): boolean => {
+      const now = Date.now();
+      while (cmdTimestamps.length > 0 && now - cmdTimestamps[0] > SOCKET_CMD_WINDOW_MS) {
+        cmdTimestamps.shift();
+      }
+      if (cmdTimestamps.length >= SOCKET_CMD_MAX_IN_WINDOW) {
+        return true;
+      }
+      cmdTimestamps.push(now);
+      return false;
+    };
+
+    // NTP-style clock ping/pong for clock offset & latency compensation
     socket.on('clock:ping', (payload: { clientSentAt?: number }) => {
       socket.emit('clock:pong', {
         clientSentAt: payload?.clientSentAt || Date.now(),
@@ -540,67 +990,84 @@ export function setupSocketServer(io: Server): void {
       });
     });
 
-    // Join room as listener or host
+    // Join existing room as listener or authenticated host (returns notFound for unknown rooms)
     socket.on(
       'room:join',
-      (
-        payload: { code?: string; password?: string; hostToken?: string },
-        ack?: (res: { ok: boolean; state?: RoomPlaybackState; isHost?: boolean; hostToken?: string; error?: string }) => void
+      async (
+        payload: { code?: string; password?: string; hostToken?: string; clientId?: string },
+        ack?: (res: {
+          ok: boolean;
+          notFound?: boolean;
+          state?: RoomPlaybackState;
+          isHost?: boolean;
+          hostToken?: string;
+          error?: string;
+        }) => void
       ) => {
         const code = (payload?.code || 'AB12CD').trim().toUpperCase();
+        const found = await findRoomState(code);
+
+        if (!found) {
+          if (typeof ack === 'function') {
+            ack({
+              ok: false,
+              notFound: true,
+              error: `Sala "${code}" não encontrada. Verifique o código com o mestre.`,
+            });
+          }
+          return;
+        }
 
         if (joinedRoomCode && joinedRoomCode !== code) {
           socket.leave(joinedRoomCode);
-          const prevSet = roomSockets.get(joinedRoomCode);
-          if (prevSet) {
-            prevSet.delete(socket.id);
-            const prevRoom = activeRooms.get(joinedRoomCode);
-            if (prevRoom) {
-              prevRoom.listenerCount = prevSet.size;
-              io.to(joinedRoomCode).emit('room:listeners', {
-                code: joinedRoomCode,
-                listenerCount: prevSet.size,
-              });
-            }
+          const prevMap = roomSockets.get(joinedRoomCode);
+          if (prevMap) {
+            prevMap.delete(socket.id);
+            if (prevMap.size === 0) roomSockets.delete(joinedRoomCode);
+            broadcastPresenceIfChanged(joinedRoomCode);
           }
         }
 
         joinedRoomCode = code;
         socket.join(code);
 
-        if (!roomSockets.has(code)) {
-          roomSockets.set(code, new Set());
-        }
-        const socketSet = roomSockets.get(code)!;
-        socketSet.add(socket.id);
-
-        const { state, hostToken } = loadOrCreateRoom(code);
-        state.listenerCount = touchRoomClient(code);
-        state.serverNow = Date.now();
-
         const isHost = isValidHostAuth(payload?.password, payload?.hostToken, code);
+        const cleanClientId =
+          typeof payload?.clientId === 'string' && payload.clientId.trim()
+            ? payload.clientId.trim()
+            : undefined;
 
-        io.to(code).emit('room:listeners', {
-          code,
-          listenerCount: state.listenerCount,
-        });
+        if (!roomSockets.has(code)) {
+          roomSockets.set(code, new Map());
+        }
+        roomSockets.get(code)!.set(socket.id, { isHost, clientId: cleanClientId });
 
-        socket.emit('room:state', {
+        // Remove any duplicate HTTP presence entry for this same clientId
+        if (cleanClientId) {
+          roomHttpClients.get(code)?.delete(cleanClientId);
+        }
+
+        const { state, hostToken } = found;
+        const presence = broadcastPresenceIfChanged(code, true);
+        const now = Date.now();
+        state.listenerCount = presence.listenerCount;
+        state.hostOnline = presence.hostOnline;
+        state.activeSceneSummary = buildActiveSceneSummary(state.activeSceneId);
+        state.serverNow = now;
+
+        const snapshot: RoomPlaybackState = {
           ...state,
-          positionSec: computeCurrentPosition(state),
-          updatedAt: Date.now(),
-          serverNow: Date.now(),
-        });
+          positionSec: computeCurrentPosition(state, now),
+          updatedAt: now,
+          serverNow: now,
+        };
+
+        socket.emit('room:state', snapshot);
 
         if (typeof ack === 'function') {
           ack({
             ok: true,
-            state: {
-              ...state,
-              positionSec: computeCurrentPosition(state),
-              updatedAt: Date.now(),
-              serverNow: Date.now(),
-            },
+            state: snapshot,
             isHost,
             hostToken: isHost ? hostToken : undefined,
           });
@@ -608,13 +1075,23 @@ export function setupSocketServer(io: Server): void {
       }
     );
 
-    // Host command handler to mutate playback state and broadcast to all listeners
+    // Host command handler with per-socket burst throttle
     socket.on(
       'host:command',
       (
         payload: HostCommandPayload,
-        ack?: (res: { ok: boolean; error?: string; state?: RoomPlaybackState }) => void
+        ack?: (res: { ok: boolean; error?: string; notFound?: boolean; state?: RoomPlaybackState }) => void
       ) => {
+        if (isThrottled()) {
+          if (typeof ack === 'function') {
+            ack({
+              ok: false,
+              error: 'Muitos comandos em sequência. Aguarde um instante.',
+            });
+          }
+          return;
+        }
+
         const result = executeHostCommand(payload, joinedRoomCode || 'AB12CD', socket.id);
         if (typeof ack === 'function') {
           ack(result);
@@ -624,18 +1101,17 @@ export function setupSocketServer(io: Server): void {
 
     socket.on('disconnect', () => {
       if (joinedRoomCode) {
-        const set = roomSockets.get(joinedRoomCode);
-        if (set) {
-          set.delete(socket.id);
-          const room = activeRooms.get(joinedRoomCode);
-          const count = touchRoomClient(joinedRoomCode);
-          if (room) {
-            room.listenerCount = count;
+        const map = roomSockets.get(joinedRoomCode);
+        if (map) {
+          const meta = map.get(socket.id);
+          map.delete(socket.id);
+          if (meta?.clientId) {
+            roomHttpClients.get(joinedRoomCode)?.delete(meta.clientId);
           }
-          io.to(joinedRoomCode).emit('room:listeners', {
-            code: joinedRoomCode,
-            listenerCount: count,
-          });
+          if (map.size === 0) {
+            roomSockets.delete(joinedRoomCode);
+          }
+          broadcastPresenceIfChanged(joinedRoomCode, true);
         }
       }
     });

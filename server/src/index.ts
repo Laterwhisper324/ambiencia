@@ -30,26 +30,39 @@ app.use(
   })
 );
 
-// CORS configuration
+// Strict CORS configuration in production (no silent fallback to true)
+const allowWildcardCors = config.corsOrigins.includes('*');
 const corsOptions: cors.CorsOptions = {
   origin: (origin, callback) => {
     if (!origin || config.nodeEnv !== 'production') {
       callback(null, true);
       return;
     }
-    if (config.corsOrigins.includes('*') || config.corsOrigins.includes(origin)) {
+    if (allowWildcardCors || config.corsOrigins.includes(origin)) {
       callback(null, true);
     } else {
-      callback(null, true);
+      callback(null, false);
     }
   },
-  credentials: true,
+  credentials: !allowWildcardCors,
 };
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '5mb' }));
 
-// Ensure SQLite schema and seed data are initialized before handling requests
+// Ultra-lightweight ping endpoint (does not wait on DB seed or build full snapshots)
+// Allows the client to detect Render Free cold starts quickly
+const pingHandler: express.RequestHandler = (_req, res) => {
+  res.json({
+    ok: true,
+    app: 'Ambiência',
+    serverTime: Date.now(),
+  });
+};
+app.get('/api/ping', pingHandler);
+app.get('/ping', pingHandler);
+
+// Ensure SQLite schema and seed data are initialized before handling API requests
 const seedReadyPromise = ensureSeedData().catch((err) => {
   console.error('[Seed] Erro ao inicializar dados:', err);
 });
@@ -63,22 +76,42 @@ app.use(async (_req, _res, next) => {
   next();
 });
 
-// General API rate limiter
-const apiLimiter = rateLimit({
+// Separate read vs write rate limiters so shared NAT/Wi-Fi events don't hit 429 on reads
+const readApiLimiter = rateLimit({
   windowMs: 1 * 60 * 1000,
-  max: 300,
+  max: 600,
   standardHeaders: true,
   legacyHeaders: false,
   validate: false,
+  skip: (req) => req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS',
 });
-app.use('/api', apiLimiter);
 
-// Healthcheck endpoint
+const writeApiLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000,
+  max: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  validate: false,
+  skip: (req) => req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS',
+  message: {
+    error: 'Muitas alterações em sequência. Aguarde alguns segundos antes de tentar novamente.',
+  },
+});
+
+app.use('/api', readApiLimiter);
+app.use('/api', writeApiLimiter);
+
+// Healthcheck endpoint with storageProvider & ephemeralStorage metadata for client UI
 const healthHandler: express.RequestHandler = (_req, res) => {
+  const isEphemeralDisk =
+    config.storageProvider === 'local' &&
+    Boolean(process.env.RENDER || process.env.VERCEL || config.nodeEnv === 'production');
+
   res.json({
     status: 'ok',
     app: 'Ambiência',
     storageProvider: config.storageProvider,
+    ephemeralStorage: isEphemeralDisk,
     maxUploadMb: config.maxUploadMb,
     cloudSync: getCloudSyncStatus(),
     serverTime: Date.now(),
@@ -148,7 +181,7 @@ if (!process.env.VERCEL) {
   const server = http.createServer(app);
   const io = new SocketIOServer(server, {
     cors: {
-      origin: '*',
+      origin: allowWildcardCors || config.nodeEnv !== 'production' ? '*' : config.corsOrigins,
       methods: ['GET', 'POST'],
     },
     pingInterval: 10000,

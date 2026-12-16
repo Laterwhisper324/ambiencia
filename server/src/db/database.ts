@@ -406,6 +406,16 @@ class JsonFallbackDatabase implements DatabaseLike {
           return { changes: 1 };
         }
 
+        if (normLower.startsWith('update tracks set duration_sec = ? where id = ?')) {
+          const [duration_sec, id] = params;
+          const t = this.data.tracks.find((item) => item.id === id);
+          if (t) {
+            t.duration_sec = duration_sec;
+            this.save();
+          }
+          return { changes: t ? 1 : 0 };
+        }
+
         if (normLower.startsWith('update tracks')) {
           const [title, tags, is_ambient, duration_sec, id] = params;
           const t = this.data.tracks.find((item) => item.id === id);
