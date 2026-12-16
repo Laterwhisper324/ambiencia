@@ -948,41 +948,6 @@ export const App: React.FC = () => {
       />
       <audio ref={ambientAudioRef} preload="auto" loop />
 
-      {/* YouTube IFrame Player (>=200x200px docked mini-player when active & unlocked) */}
-      <YouTubeEmbedPlayer
-        ref={ytPlayerRef}
-        active={roomState?.currentTrack?.sourceType === 'youtube'}
-        unlocked={listenerUnlocked}
-        onEnded={() => {
-          if (isHost) sendHostCommand('next', { positionSec: 0 });
-        }}
-        onDurationChange={(d) => {
-          setYtDurationSec(d);
-          if (d > 0) {
-            lastPacketRef.current.durationSec = d;
-            const currentId = roomStateRef.current?.currentTrack?.id || null;
-            if (
-              isHostRef.current &&
-              currentId &&
-              reportedYtDurationTrackRef.current !== currentId
-            ) {
-              reportedYtDurationTrackRef.current = currentId;
-              sendHostCommand('sync_heartbeat', {
-                positionSec: ytPlayerRef.current?.getCurrentTime() || 0,
-                durationSec: Math.round(d),
-              });
-            }
-          }
-        }}
-        onError={handleYouTubeError}
-        onVisibilityResync={handleVisibilityResync}
-        onAutoplayBlocked={() => {
-          if (!isHostRef.current) {
-            handleAutoplayBlocked();
-          }
-        }}
-      />
-
       {/* Top Navigation & Live Room Bar (single-line fit 1024px–1440px+) */}
       <header className="sticky top-0 z-30 border-b border-border-default bg-bg-base px-3 xl:px-6 py-2.5">
         <div className="flex items-center justify-between gap-2 xl:gap-3 flex-nowrap">
@@ -1502,7 +1467,7 @@ export const App: React.FC = () => {
           </aside>
         )}
 
-        <main className="flex-1 overflow-y-auto p-8 max-w-6xl mx-auto w-full pb-32">
+        <main className="flex-1 min-w-0 overflow-y-auto p-8 max-w-6xl mx-auto w-full pb-32">
           {loadingCatalog && isHost ? (
             <div className="flex flex-col items-center justify-center py-24 text-ink-muted gap-3">
               <RefreshCw
@@ -1627,6 +1592,41 @@ export const App: React.FC = () => {
             />
           )}
         </main>
+
+        {/* Coluna dedicada a direita para o Player YouTube (>=200x200px, sem sobrepor conteudo) */}
+        <YouTubeEmbedPlayer
+          ref={ytPlayerRef}
+          active={roomState?.currentTrack?.sourceType === 'youtube'}
+          unlocked={listenerUnlocked}
+          onEnded={() => {
+            if (isHost) sendHostCommand('next', { positionSec: 0 });
+          }}
+          onDurationChange={(d) => {
+            setYtDurationSec(d);
+            if (d > 0) {
+              lastPacketRef.current.durationSec = d;
+              const currentId = roomStateRef.current?.currentTrack?.id || null;
+              if (
+                isHostRef.current &&
+                currentId &&
+                reportedYtDurationTrackRef.current !== currentId
+              ) {
+                reportedYtDurationTrackRef.current = currentId;
+                sendHostCommand('sync_heartbeat', {
+                  positionSec: ytPlayerRef.current?.getCurrentTime() || 0,
+                  durationSec: Math.round(d),
+                });
+              }
+            }
+          }}
+          onError={handleYouTubeError}
+          onVisibilityResync={handleVisibilityResync}
+          onAutoplayBlocked={() => {
+            if (!isHostRef.current) {
+              handleAutoplayBlocked();
+            }
+          }}
+        />
       </div>
 
       {/* Isolated Bottom Player Bar */}

@@ -68,7 +68,7 @@ export const SceneGridView: React.FC<SceneGridViewProps> = ({
       </div>
 
       {/* Grade de pads de cena (ativo em inversao branco/preto) */}
-      <div className="grid grid-cols-2 lg:grid-cols-3 gap-4">
+      <div className="grid grid-cols-2 xl:grid-cols-3 gap-4">
         {scenes.map((scene) => {
           const isActive = roomState?.activeSceneId === scene.id;
           const isScenePlaying = isActive && Boolean(roomState?.isPlaying);

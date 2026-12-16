@@ -333,7 +333,7 @@ export const LibraryView: React.FC<Props> = ({
       )}
 
       {/* Ingestao dupla: Upload MP3 + YouTube */}
-      <div className="grid grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
         {/* Upload MP3/M4A */}
         <div
           onDragOver={(e) => {

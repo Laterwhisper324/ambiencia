@@ -425,17 +425,29 @@ export const YouTubeEmbedPlayer = forwardRef<YouTubePlayerHandle, Props>(
     const isVisible = active && unlocked;
 
     return (
-      <div
-        className={`fixed bottom-24 left-5 z-30 overflow-hidden rounded-sharp border border-border-default bg-bg-base grayscale transition-opacity duration-200 ${
-          isVisible
-            ? 'w-[200px] h-[200px] opacity-100 pointer-events-auto'
-            : 'w-0 h-0 opacity-0 pointer-events-none border-0'
-        }`}
+      <aside
+        aria-label="Player embutido do YouTube"
         aria-hidden={!isVisible}
-        title="Player Embutido Oficial do YouTube (IFrame API)"
+        className={`shrink-0 overflow-hidden bg-bg-base transition-opacity duration-200 ${
+          isVisible
+            ? 'w-[240px] border-l border-border-default p-5 pb-32 flex flex-col justify-end gap-2.5 opacity-100 pointer-events-auto'
+            : 'w-0 h-0 p-0 border-0 opacity-0 pointer-events-none'
+        }`}
       >
-        <div ref={wrapperRef} className="w-[200px] h-[200px]" />
-      </div>
+        {isVisible && (
+          <span className="text-xs text-ink-dim">
+            Player YouTube
+          </span>
+        )}
+        <div
+          className={`overflow-hidden rounded-sharp border border-border-default bg-bg-surface grayscale ${
+            isVisible ? 'w-[200px] h-[200px]' : 'w-0 h-0 border-0'
+          }`}
+          title="Player Embutido Oficial do YouTube (IFrame API)"
+        >
+          <div ref={wrapperRef} className="w-[200px] h-[200px]" />
+        </div>
+      </aside>
     );
   }
 );
