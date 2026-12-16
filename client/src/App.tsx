@@ -679,11 +679,38 @@ export const App: React.FC = () => {
     }
   }, []);
 
-  // Host keyboard shortcuts: 1..9 trigger scenes, Space toggles Play/Pause
+  // Re-emit room:join immediately when toggling Host <-> Listener so presence updates live for all tabs
+  const reemitRoomJoinPresence = useCallback(
+    (asHost: boolean) => {
+      const socket = socketRef.current;
+      if (!socket?.connected) return;
+      socket.emit(
+        'room:join',
+        {
+          code: roomCode,
+          clientId: getClientId(),
+          password: asHost ? getStoredHostPassword() : '',
+          hostToken: asHost ? getStoredHostToken() : '',
+        },
+        (res?: { ok?: boolean; state?: RoomPlaybackState }) => {
+          if (res?.ok && res.state) {
+            setListenerCount(res.state.listenerCount ?? 0);
+            if (typeof res.state.hostOnline === 'boolean') {
+              setHostOnline(res.state.hostOnline);
+            }
+          }
+        }
+      );
+    },
+    [roomCode]
+  );
+
+  // Host keyboard shortcuts: 1..9 trigger scenes, Space toggles Play/Pause (even when focus is on a scene button)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isHost) return;
       if (sceneModalOpen || profileModalOpen || authModalOpen) return;
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) return;
 
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName?.toLowerCase();
@@ -698,7 +725,8 @@ export const App: React.FC = () => {
       if (e.ctrlKey || e.altKey || e.metaKey) return;
 
       if (e.code === 'Space' || e.key === ' ') {
-        if (tag === 'button' || tag === 'a') return;
+        // Avoid double-toggle when focus is on AnimatedPlayButton itself or on a link
+        if (tag === 'a' || target?.closest('[data-play-toggle="true"]')) return;
         e.preventDefault();
         ensureHostAudioUnlocked();
         const pos = currentPositionGetterRef.current();
@@ -843,6 +871,7 @@ export const App: React.FC = () => {
       applyIncomingRoomState(pendingHostState);
       setPendingHostState(null);
     }
+    reemitRoomJoinPresence(true);
     if (viewMode === 'listener') setViewMode('scenes');
   };
 
@@ -949,23 +978,23 @@ export const App: React.FC = () => {
         }}
       />
 
-      {/* Top Navigation & Live Room Bar */}
-      <header className="sticky top-0 z-30 border-b border-border-subtle bg-bg-base/95 backdrop-blur-md px-6 py-3">
-        <div className="flex items-center justify-between gap-4">
+      {/* Top Navigation & Live Room Bar (single-line fit 1280px–1440px+) */}
+      <header className="sticky top-0 z-30 border-b border-border-subtle bg-bg-base/95 backdrop-blur-md px-4 xl:px-5 py-2.5">
+        <div className="flex items-center justify-between gap-2 xl:gap-3 flex-nowrap">
           <button
             type="button"
             onClick={() => setViewMode(isHost ? 'scenes' : 'listener')}
-            className="flex items-center gap-3 text-left group rounded-lg pr-2"
+            className="flex items-center gap-2.5 text-left group rounded-lg pr-1 shrink-0 whitespace-nowrap"
             aria-label="Ir para a tela principal do Ambiência"
           >
-            <span className="taste-btn group-hover:scale-105 flex items-center justify-center">
-              <WalrusLogo size={36} />
+            <span className="taste-btn group-hover:scale-105 flex items-center justify-center shrink-0">
+              <WalrusLogo size={32} />
             </span>
             <span>
-              <span className="block font-display text-lg font-bold tracking-tight text-ink-primary leading-none">
+              <span className="block font-display text-base font-bold tracking-tight text-ink-primary leading-none">
                 Ambiência
               </span>
-              <span className="block text-[11px] text-ink-secondary mt-0.5 leading-none">
+              <span className="hidden 2xl:block text-[11px] text-ink-secondary mt-0.5 leading-none">
                 Mesa sonora sincronizada
               </span>
             </span>
@@ -973,7 +1002,7 @@ export const App: React.FC = () => {
 
           <nav
             aria-label="Navegação principal"
-            className="flex items-center gap-1 rounded-lg bg-bg-surface p-1 border border-border-default"
+            className="flex items-center gap-1 rounded-lg bg-bg-surface p-1 border border-border-default shrink-0"
           >
             {isHost && (
               <>
@@ -981,13 +1010,13 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={() => setViewMode('scenes')}
                   aria-current={viewMode === 'scenes' ? 'page' : undefined}
-                  className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold ${
+                  className={`taste-btn whitespace-nowrap flex items-center gap-1.5 rounded-md px-2.5 xl:px-3 py-1.5 text-xs font-semibold ${
                     viewMode === 'scenes'
                       ? 'bg-accent text-white shadow-brand-glow-sm'
                       : 'text-ink-primary bg-bg-elevated hover:bg-bg-hover'
                   }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Cenas</span>
                 </button>
 
@@ -995,13 +1024,13 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={() => setViewMode('playlist')}
                   aria-current={viewMode === 'playlist' ? 'page' : undefined}
-                  className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold ${
+                  className={`taste-btn whitespace-nowrap flex items-center gap-1.5 rounded-md px-2.5 xl:px-3 py-1.5 text-xs font-semibold ${
                     viewMode === 'playlist'
                       ? 'bg-accent text-white shadow-brand-glow-sm'
                       : 'text-ink-primary bg-bg-elevated hover:bg-bg-hover'
                   }`}
                 >
-                  <ListMusic className="w-3.5 h-3.5" aria-hidden="true" />
+                  <ListMusic className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Playlists</span>
                 </button>
 
@@ -1009,13 +1038,13 @@ export const App: React.FC = () => {
                   type="button"
                   onClick={() => setViewMode('library')}
                   aria-current={viewMode === 'library' ? 'page' : undefined}
-                  className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold ${
+                  className={`taste-btn whitespace-nowrap flex items-center gap-1.5 rounded-md px-2.5 xl:px-3 py-1.5 text-xs font-semibold ${
                     viewMode === 'library'
                       ? 'bg-accent text-white shadow-brand-glow-sm'
                       : 'text-ink-primary bg-bg-elevated hover:bg-bg-hover'
                   }`}
                 >
-                  <Library className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Library className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>Biblioteca</span>
                 </button>
               </>
@@ -1025,14 +1054,14 @@ export const App: React.FC = () => {
               type="button"
               onClick={() => setViewMode('listener')}
               aria-current={viewMode === 'listener' ? 'page' : undefined}
-              className={`taste-btn flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-semibold ${
+              className={`taste-btn whitespace-nowrap flex items-center gap-1.5 rounded-md px-2.5 xl:px-3 py-1.5 text-xs font-semibold ${
                 viewMode === 'listener'
                   ? 'bg-ink-primary text-bg-base shadow-sm'
                   : 'text-ink-primary bg-bg-elevated hover:bg-bg-hover'
               }`}
             >
               <Headphones
-                className={`w-3.5 h-3.5 ${
+                className={`w-3.5 h-3.5 shrink-0 ${
                   viewMode === 'listener' ? 'text-accent' : 'text-accent-text'
                 }`}
                 aria-hidden="true"
@@ -1041,9 +1070,9 @@ export const App: React.FC = () => {
             </button>
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 xl:gap-2 shrink-0">
             <div
-              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium border ${
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium border whitespace-nowrap shrink-0 ${
                 connStatus === 'connected'
                   ? 'border-status-ok/30 bg-status-ok/10 text-emerald-300'
                   : connStatus === 'reconnecting'
@@ -1052,11 +1081,11 @@ export const App: React.FC = () => {
               }`}
             >
               {connStatus === 'connected' ? (
-                <Wifi className="w-3.5 h-3.5" aria-hidden="true" />
+                <Wifi className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               ) : connStatus === 'reconnecting' ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
               ) : (
-                <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
+                <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               )}
               <span>
                 {connStatus === 'connected'
@@ -1068,34 +1097,39 @@ export const App: React.FC = () => {
             </div>
 
             <div
-              className="inline-flex items-center gap-1.5 rounded-full border border-border-default bg-bg-surface px-3 py-1 text-xs text-ink-primary"
-              title="Ouvintes conectados nesta sala em tempo real"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border-default bg-bg-surface px-2.5 py-1 text-xs text-ink-primary whitespace-nowrap shrink-0"
+              title={`${listenerCount} ${
+                listenerCount === 1 ? 'ouvinte conectado' : 'ouvintes conectados'
+              } nesta sala em tempo real`}
             >
-              <Users className="w-3.5 h-3.5 text-accent-text" aria-hidden="true" />
+              <Users className="w-3.5 h-3.5 text-accent-text shrink-0" aria-hidden="true" />
               <span className="font-mono font-bold tabular-nums">{listenerCount}</span>
-              <span className="text-ink-secondary">
+              <span className="hidden 2xl:inline text-ink-secondary">
                 {listenerCount === 1 ? 'ouvinte' : 'ouvintes'}
               </span>
             </div>
 
-            <div className="flex items-center rounded-lg border border-border-default bg-bg-surface overflow-hidden">
-              <span className="px-3 py-1 text-xs font-mono font-bold text-accent-text tracking-wider">
-                /sala/{roomCode}
+            <div className="flex items-center rounded-lg border border-border-default bg-bg-surface overflow-hidden shrink-0">
+              <span
+                className="px-2.5 py-1 text-xs font-mono font-bold text-accent-text tracking-wider whitespace-nowrap"
+                title={`Link da sala: /sala/${roomCode}`}
+              >
+                {roomCode}
               </span>
               <button
                 type="button"
                 onClick={handleCopyShareLink}
-                className="taste-btn border-l border-border-default px-3 py-1 text-xs text-ink-primary hover:bg-accent hover:text-white flex items-center gap-1.5"
+                className="taste-btn border-l border-border-default px-2.5 py-1 text-xs text-ink-primary hover:bg-accent hover:text-white flex items-center gap-1.5 whitespace-nowrap shrink-0"
                 title="Copiar link para ouvintes"
               >
                 {copiedLink ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-status-ok" aria-hidden="true" />
+                    <Check className="w-3.5 h-3.5 text-status-ok shrink-0" aria-hidden="true" />
                     <span>Copiado</span>
                   </>
                 ) : (
                   <>
-                    <Share2 className="w-3.5 h-3.5 text-accent-text" aria-hidden="true" />
+                    <Share2 className="w-3.5 h-3.5 text-accent-text shrink-0" aria-hidden="true" />
                     <span>Compartilhar</span>
                   </>
                 )}
@@ -1106,7 +1140,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={handleCreateNewRoom}
-                className="taste-btn rounded-lg border border-border-default bg-bg-surface hover:bg-bg-hover px-3 py-1 text-xs text-ink-secondary hover:text-ink-primary"
+                className="taste-btn rounded-lg border border-border-default bg-bg-surface hover:bg-bg-hover px-2.5 py-1 text-xs text-ink-secondary hover:text-ink-primary whitespace-nowrap shrink-0"
                 title="Gerar nova sala com código curto"
               >
                 + Nova sala
@@ -1117,14 +1151,16 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setProfileModalOpen(true)}
-                className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-bg-surface hover:border-accent hover:bg-bg-elevated px-2.5 py-1 text-xs font-semibold text-ink-primary"
+                className="taste-btn inline-flex items-center gap-1.5 rounded-lg border border-border-default bg-bg-surface hover:border-accent hover:bg-bg-elevated px-2.5 py-1 text-xs font-semibold text-ink-primary whitespace-nowrap shrink-0"
                 title={`Perfil ativo: ${activeProfile.name} (clique para trocar ou criar perfis de mestre)`}
               >
-                <span className="text-sm leading-none" aria-hidden="true">
+                <span className="text-sm leading-none shrink-0" aria-hidden="true">
                   {activeProfile.avatar}
                 </span>
-                <span className="max-w-[120px] truncate">{activeProfile.name}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-ink-secondary" aria-hidden="true" />
+                <span className="max-w-[96px] xl:max-w-[116px] truncate">
+                  {activeProfile.name}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-ink-secondary shrink-0" aria-hidden="true" />
               </button>
             )}
 
@@ -1134,13 +1170,14 @@ export const App: React.FC = () => {
                 if (isHost) {
                   setIsHost(false);
                   setViewMode('listener');
+                  reemitRoomJoinPresence(false);
                 } else {
                   setAuthStep('password');
                   setAuthError(null);
                   setAuthModalOpen(true);
                 }
               }}
-              className={`taste-btn inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold border ${
+              className={`taste-btn inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold border whitespace-nowrap shrink-0 ${
                 isHost
                   ? 'border-accent bg-accent/15 text-white shadow-brand-glow-sm'
                   : 'border-border-default bg-bg-surface text-ink-secondary hover:text-ink-primary hover:border-border-strong'
@@ -1153,12 +1190,12 @@ export const App: React.FC = () => {
             >
               {isHost ? (
                 <>
-                  <Unlock className="w-3.5 h-3.5 text-accent-text" aria-hidden="true" />
+                  <Unlock className="w-3.5 h-3.5 text-accent-text shrink-0" aria-hidden="true" />
                   <span>Anfitrião ativo</span>
                 </>
               ) : (
                 <>
-                  <Lock className="w-3.5 h-3.5 text-ink-secondary" aria-hidden="true" />
+                  <Lock className="w-3.5 h-3.5 text-ink-secondary shrink-0" aria-hidden="true" />
                   <span>Painel do mestre</span>
                 </>
               )}

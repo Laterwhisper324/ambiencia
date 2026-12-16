@@ -22,6 +22,7 @@ export const AnimatedPlayButton: React.FC<AnimatedPlayButtonProps> = ({
     <button
       type="button"
       className="play-toggle-btn"
+      data-play-toggle="true"
       data-playing={isPlaying ? 'true' : 'false'}
       aria-pressed={isPlaying}
       aria-label={accessibleLabel}
