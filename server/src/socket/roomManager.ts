@@ -928,6 +928,14 @@ export function executeHostCommand(
   state.stateVersion = (state.stateVersion || 0) + 1;
   state.activeSceneSummary = buildActiveSceneSummary(state.activeSceneId);
 
+  // If the command came from a socket that initially joined as listener before authenticating, upgrade it to Host immediately
+  if (senderSocketId) {
+    const socketEntry = roomSockets.get(code)?.get(senderSocketId);
+    if (socketEntry && !socketEntry.isHost) {
+      socketEntry.isHost = true;
+    }
+  }
+
   const presence = touchRoomClient(code, payload.clientId, true);
   state.listenerCount = presence.listenerCount;
   state.hostOnline = presence.hostOnline;
