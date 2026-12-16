@@ -1,18 +1,30 @@
 import React from 'react';
 import {
+  Activity,
   AlertTriangle,
   ArrowUpRight,
   CloudRain,
   Headphones,
   Radio,
+  RefreshCw,
   Users,
   Volume2,
   VolumeX,
-  Wifi,
 } from 'lucide-react';
-import type { ActiveSceneSummary, RoomPlaybackState } from '../types';
+import type {
+  ActiveSceneSummary,
+  ConnectionStatus,
+  ConnectionTelemetry,
+  PulseKind,
+  RoomPlaybackState,
+  RoomPulseEvent,
+} from '../types';
 import { SceneIcon, stripEmoji } from '../utils/icons';
 import { EqualizerBars } from './EqualizerBars';
+import { AmbientWaveCanvas } from './AmbientWaveCanvas';
+import { AtmospherePulseBar } from './AtmospherePulseBar';
+import { SceneRevealHeading } from './SceneRevealHeading';
+import { uiSounds } from '../utils/uiSounds';
 
 interface ListenerViewProps {
   roomCode: string;
@@ -25,7 +37,12 @@ interface ListenerViewProps {
   autoplayBlocked: boolean;
   localVolume: number;
   localMuted: boolean;
-  oneWayLatencySec: number;
+  connStatus: ConnectionStatus;
+  telemetry: ConnectionTelemetry;
+  recentPulses: RoomPulseEvent[];
+  onSendPulse: (kind: PulseKind) => void;
+  onOpenTelemetry: () => void;
+  onForceResync: () => void;
   joinCodeInput: string;
   onJoinCodeInputChange: (val: string) => void;
   onSwitchRoom: (code: string) => void;
@@ -45,7 +62,12 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
   autoplayBlocked,
   localVolume,
   localMuted,
-  oneWayLatencySec,
+  connStatus,
+  telemetry,
+  recentPulses,
+  onSendPulse,
+  onOpenTelemetry,
+  onForceResync,
   joinCodeInput,
   onJoinCodeInputChange,
   onSwitchRoom,
@@ -114,9 +136,10 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
       <section className="space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="space-y-1.5">
-            <h1 className="font-display text-4xl xl:text-5xl uppercase tracking-wide text-ink-primary leading-none">
-              {safeSceneName}
-            </h1>
+            <SceneRevealHeading
+              text={safeSceneName}
+              className="font-display text-4xl xl:text-5xl uppercase tracking-wide text-ink-primary leading-none"
+            />
             <div className="flex items-center gap-2 text-xs text-ink-muted">
               <Radio className="w-3.5 h-3.5 text-ink-primary" strokeWidth={1.5} aria-hidden="true" />
               <span>Sala {roomCode}</span>
@@ -147,11 +170,11 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
         </div>
 
         {/* Cartao principal de audicao sincronizada */}
-        <div className="rounded-sharp border border-border-default bg-bg-surface">
+        <div className="rounded-sharp border border-border-default bg-bg-surface overflow-hidden">
           {/* Bloco da cena + faixa */}
           <div className="p-6 xl:p-8 flex items-start gap-6">
             <div
-              className={`w-16 h-16 rounded-sharp border flex items-center justify-center shrink-0 ${
+              className={`w-16 h-16 rounded-sharp border flex items-center justify-center shrink-0 ui-transition ${
                 roomState?.isPlaying
                   ? 'bg-accent text-accent-ink border-accent'
                   : 'bg-bg-base text-ink-primary border-border-default'
@@ -200,14 +223,28 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
                   )}
                 </span>
 
-                {oneWayLatencySec > 0 && (
-                  <span className="inline-flex items-center gap-1.5 tabular-nums text-ink-dim">
-                    <Wifi className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-                    <span>Sincronia ~{Math.round(oneWayLatencySec * 1000)} ms</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    uiSounds.tap();
+                    onOpenTelemetry();
+                  }}
+                  className="btn-link text-xs tabular-nums"
+                  title="Abrir diagnóstico de conexão e gráfico de latência"
+                >
+                  <Activity className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  <span>
+                    Estabilidade {telemetry.stabilityScore}%
+                    {telemetry.rttMs > 0 ? ` · ${telemetry.rttMs} ms` : ''}
                   </span>
-                )}
+                </button>
               </div>
             </div>
+          </div>
+
+          {/* Onda atmosferica monocromatica (ReactBits / Skiper UI) */}
+          <div className="px-6 xl:px-8 pb-3">
+            <AmbientWaveCanvas isPlaying={Boolean(roomState?.isPlaying && listenerUnlocked)} />
           </div>
 
           {/* Acao de desbloqueio de audio OU controle unico de volume */}
@@ -229,7 +266,10 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
 
                 <button
                   type="button"
-                  onClick={onUnlockAudio}
+                  onClick={() => {
+                    uiSounds.success();
+                    onUnlockAudio();
+                  }}
                   className="btn-primary px-6 py-3 text-xs uppercase shrink-0"
                 >
                   <Headphones className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
@@ -241,20 +281,37 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
               </div>
             ) : (
               <div className="space-y-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-3">
                   <div className="flex items-center gap-2 text-xs text-ink-muted">
                     <Headphones className="w-3.5 h-3.5 text-ink-primary" strokeWidth={1.5} aria-hidden="true" />
                     <label htmlFor="listener-local-volume">Volume neste dispositivo</label>
                   </div>
-                  <span className="text-xs font-medium tabular-nums text-ink-primary">
-                    {effectiveVolumePct}%
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        uiSounds.tap();
+                        onForceResync();
+                      }}
+                      className="btn-link text-xs"
+                      title="Forçar sincronização imediata com o relógio da sala"
+                    >
+                      <RefreshCw className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
+                      <span>Ressincronizar</span>
+                    </button>
+                    <span className="text-xs font-medium tabular-nums text-ink-primary w-9 text-right">
+                      {effectiveVolumePct}%
+                    </span>
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
-                    onClick={onToggleMute}
+                    onClick={() => {
+                      uiSounds.tap();
+                      onToggleMute();
+                    }}
                     aria-label={localMuted ? 'Reativar som local' : 'Silenciar som local'}
                     aria-pressed={localMuted}
                     className="btn-outline w-9 h-9 p-0 shrink-0"
@@ -278,6 +335,16 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Pulso da Mesa (Bencho): reacoes silenciosas dos participantes */}
+          <div className="divider-dotted px-6 xl:px-8 py-4 bg-bg-base">
+            <AtmospherePulseBar
+              recentPulses={recentPulses}
+              onSendPulse={onSendPulse}
+              disabled={connStatus !== 'connected'}
+              compact
+            />
           </div>
         </div>
       </section>
