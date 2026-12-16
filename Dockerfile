@@ -5,25 +5,23 @@ FROM node:22-bookworm-slim AS client-builder
 
 WORKDIR /app/client
 COPY client/package*.json ./
-RUN npm install
+RUN npm install --include=dev
 COPY client/ ./
 RUN npm run build
 
 # ==============================================================================
-# Stage 2: Build Backend (Node.js + Express + Socket.IO + better-sqlite3)
+# Stage 2: Build Backend (Node.js 22+ node:sqlite + Express + Socket.IO)
 # ==============================================================================
 FROM node:22-bookworm-slim AS server-builder
 
-RUN apt-get update && apt-get install -y python3 make g++ && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /app/server
 COPY server/package*.json ./
-RUN npm install
+RUN npm install --include=dev
 COPY server/ ./
 RUN npm run build
 
 # ==============================================================================
-# Stage 3: Production Runtime (Continuous Node Process)
+# Stage 3: Production Runtime (Continuous Node 22 Process)
 # ==============================================================================
 FROM node:22-bookworm-slim AS runner
 
