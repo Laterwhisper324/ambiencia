@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { Flame, Hand, Sparkles, Zap, type LucideIcon } from 'lucide-react';
 import type { PulseKind, RoomPulseEvent } from '../types';
+import { stripEmoji } from '../utils/icons';
 import { uiSounds } from '../utils/uiSounds';
 
 interface PulseOption {
@@ -80,6 +81,7 @@ export const AtmospherePulseBar: React.FC<AtmospherePulseBarProps> = ({
         <AnimatePresence mode="popLayout">
           {recentPulses.slice(-5).map((pulse) => {
             const { label, Icon } = getPulseMeta(pulse.kind);
+            const safeSender = stripEmoji(pulse.senderName);
             return (
               <motion.span
                 key={pulse.id}
@@ -102,8 +104,8 @@ export const AtmospherePulseBar: React.FC<AtmospherePulseBarProps> = ({
                 transition={{ duration: 0.2, ease: [0.23, 1, 0.32, 1] }}
                 className="inline-flex items-center gap-1.5 rounded-sharp border border-border-strong bg-bg-surface-2 px-2.5 py-1 text-xs text-ink-primary"
               >
-                <Icon className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
-                <span>{label}</span>
+                <Icon className="w-3 h-3 shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                <span>{safeSender ? `${safeSender} · ${label}` : label}</span>
               </motion.span>
             );
           })}

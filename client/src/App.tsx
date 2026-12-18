@@ -7,7 +7,6 @@ import {
   Sparkles,
   Library,
   ListMusic,
-  Users,
   Check,
   Lock,
   Unlock,
@@ -29,6 +28,7 @@ import type {
   MasterProfile,
   Playlist,
   PulseKind,
+  RoomListener,
   RoomPlaybackState,
   RoomPulseEvent,
   SceneButton,
@@ -41,9 +41,15 @@ import {
   getClientId,
   getStoredHostPassword,
   getStoredHostToken,
+  getStoredListenerName,
+  getStoredLocalAmbientVolume,
+  getStoredLocalMusicVolume,
   getStoredProfileId,
   setStoredHostPassword,
   setStoredHostToken,
+  setStoredListenerName,
+  setStoredLocalAmbientVolume,
+  setStoredLocalMusicVolume,
   setStoredProfileId,
   type ServerHealthInfo,
 } from './services/api';
@@ -62,6 +68,7 @@ import { useFeedback } from './components/FeedbackContext';
 import { useAudioEngine } from './hooks/useAudioEngine';
 import { useConnectionTelemetry } from './hooks/useConnectionTelemetry';
 import { ConnectionBoardDrawer } from './components/ConnectionBoardDrawer';
+import { ConnectedListenersPopover } from './components/ConnectedListenersPopover';
 import { CommandPalette } from './components/CommandPalette';
 import { ProfileIcon, containsEmoji, stripEmoji, stripEmojiInput } from './utils/icons';
 import { uiSounds } from './utils/uiSounds';
@@ -117,7 +124,9 @@ export const App: React.FC = () => {
   const [roomNotFoundError, setRoomNotFoundError] = useState<string | null>(null);
   const [connStatus, setConnStatus] = useState<ConnectionStatus>('disconnected');
   const [listenerCount, setListenerCount] = useState<number>(0);
+  const [listeners, setListeners] = useState<RoomListener[]>([]);
   const [hostOnline, setHostOnline] = useState<boolean>(!initialRoute.isListenerRoute);
+  const [listenerName, setListenerName] = useState<string>(() => getStoredListenerName());
   const [recentPulses, setRecentPulses] = useState<RoomPulseEvent[]>([]);
   const [telemetryOpen, setTelemetryOpen] = useState<boolean>(false);
   const [commandOpen, setCommandOpen] = useState<boolean>(false);
@@ -133,7 +142,10 @@ export const App: React.FC = () => {
   } = useConnectionTelemetry();
 
   // Local playback & UI state
-  const [localVolume, setLocalVolume] = useState<number>(1);
+  const [localVolume, setLocalVolume] = useState<number>(() => getStoredLocalMusicVolume());
+  const [localAmbientVolume, setLocalAmbientVolume] = useState<number>(() =>
+    getStoredLocalAmbientVolume()
+  );
   const [localMuted, setLocalMuted] = useState<boolean>(false);
   const [ytDurationSec, setYtDurationSec] = useState<number>(0);
   const [ytErrorNotice, setYtErrorNotice] = useState<string | null>(null);
@@ -174,6 +186,8 @@ export const App: React.FC = () => {
   const isHostRef = useRef<boolean>(isHost);
   const listenerUnlockedRef = useRef<boolean>(listenerUnlocked);
   const roomStateRef = useRef<RoomPlaybackState | null>(roomState);
+  const listenerNameRef = useRef<string>(listenerName);
+  const activeProfileNameRef = useRef<string>('');
 
   useEffect(() => {
     isHostRef.current = isHost;
@@ -186,6 +200,15 @@ export const App: React.FC = () => {
   useEffect(() => {
     roomStateRef.current = roomState;
   }, [roomState]);
+
+  useEffect(() => {
+    listenerNameRef.current = listenerName;
+  }, [listenerName]);
+
+  useEffect(() => {
+    const match = profiles.find((p) => p.id === activeProfileId) || profiles[0] || null;
+    activeProfileNameRef.current = stripEmoji(match?.name);
+  }, [profiles, activeProfileId]);
 
   const lastPacketRef = useRef<{
     basePositionSec: number;
@@ -248,6 +271,8 @@ export const App: React.FC = () => {
     roomStateRef,
     isHostRef,
     localVolume,
+    localAmbientVolume,
+    useSeparateAmbientVolume: !isHost || viewMode === 'listener',
     localMuted,
     listenerUnlocked,
     listenerUnlockedRef,
@@ -374,6 +399,9 @@ export const App: React.FC = () => {
         return incoming;
       });
       setListenerCount(incoming.listenerCount ?? 0);
+      if (Array.isArray(incoming.listeners)) {
+        setListeners(incoming.listeners);
+      }
       if (typeof incoming.hostOnline === 'boolean') {
         setHostOnline(incoming.hostOnline);
       }
@@ -473,19 +501,55 @@ export const App: React.FC = () => {
   // Send silent monochrome atmosphere pulse to the room
   const handleSendRoomPulse = useCallback(
     (kind: PulseKind) => {
+      const senderIsHost = isHostRef.current;
+      const senderName = senderIsHost
+        ? activeProfileNameRef.current || 'Mestre'
+        : listenerNameRef.current || null;
+
       if (socketRef.current?.connected) {
-        socketRef.current.emit('room:pulse', { code: roomCode, kind });
+        socketRef.current.emit('room:pulse', {
+          code: roomCode,
+          kind,
+          senderName,
+        });
       } else {
         const localPulse: RoomPulseEvent = {
           id: `local-${Date.now()}`,
           code: roomCode,
           kind,
+          senderName,
+          senderIsHost,
           sentAt: Date.now(),
         };
         setRecentPulses((prev) => [...prev.slice(-6), localPulse]);
         window.setTimeout(() => {
           setRecentPulses((prev) => prev.filter((p) => p.id !== localPulse.id));
         }, 5200);
+      }
+    },
+    [roomCode]
+  );
+
+  // Save optional listener display name locally (no login) and broadcast live presence update
+  const handleListenerNameChange = useCallback(
+    (rawName: string) => {
+      const cleaned = stripEmoji(rawName).slice(0, 32);
+      listenerNameRef.current = cleaned;
+      setListenerName(cleaned);
+      setStoredListenerName(cleaned);
+
+      const socket = socketRef.current;
+      if (socket?.connected) {
+        socket.emit(
+          'room:set_name',
+          { code: roomCode, displayName: cleaned || null },
+          (res?: { ok?: boolean; listeners?: RoomListener[] }) => {
+            if (res?.ok && Array.isArray(res.listeners)) {
+              setListeners(res.listeners);
+              setListenerCount(res.listeners.length);
+            }
+          }
+        );
       }
     },
     [roomCode]
@@ -571,7 +635,9 @@ export const App: React.FC = () => {
           if (!res.isHost) {
             setIsHost(false);
             setViewMode('listener');
-            setListenerUnlocked(false);
+            if (!listenerUnlockedRef.current) {
+              setListenerUnlocked(false);
+            }
             if (!initialRoute.isListenerRoute) {
               setAuthModalOpen(true);
             }
@@ -583,6 +649,9 @@ export const App: React.FC = () => {
 
         if (!wasInitial && isHostRef.current && roomStateRef.current) {
           setListenerCount(res.state.listenerCount ?? 0);
+          if (Array.isArray(res.state.listeners)) {
+            setListeners(res.state.listeners);
+          }
           if (typeof res.state.hostOnline === 'boolean') {
             setHostOnline(res.state.hostOnline);
           }
@@ -673,6 +742,7 @@ export const App: React.FC = () => {
           clientId: getClientId(),
           password: getStoredHostPassword(),
           hostToken: getStoredHostToken(),
+          displayName: listenerNameRef.current || null,
         },
         (res: {
           ok: boolean;
@@ -754,9 +824,17 @@ export const App: React.FC = () => {
 
     socket.on(
       'room:listeners',
-      (payload: { code: string; listenerCount: number; hostOnline?: boolean }) => {
+      (payload: {
+        code: string;
+        listenerCount: number;
+        hostOnline?: boolean;
+        listeners?: RoomListener[];
+      }) => {
         if (payload.code === roomCode) {
           setListenerCount(payload.listenerCount);
+          if (Array.isArray(payload.listeners)) {
+            setListeners(payload.listeners);
+          }
           if (typeof payload.hostOnline === 'boolean') {
             setHostOnline(payload.hostOnline);
           }
@@ -912,10 +990,14 @@ export const App: React.FC = () => {
           clientId: getClientId(),
           password: asHost ? getStoredHostPassword() : '',
           hostToken: asHost ? getStoredHostToken() : '',
+          displayName: asHost ? null : listenerNameRef.current || null,
         },
         (res?: { ok?: boolean; state?: RoomPlaybackState }) => {
           if (res?.ok && res.state) {
             setListenerCount(res.state.listenerCount ?? 0);
+            if (Array.isArray(res.state.listeners)) {
+              setListeners(res.state.listeners);
+            }
             if (typeof res.state.hostOnline === 'boolean') {
               setHostOnline(res.state.hostOnline);
             }
@@ -1283,18 +1365,12 @@ export const App: React.FC = () => {
               </span>
             </button>
 
-            <div
-              className="inline-flex items-center gap-1.5 rounded-sharp border border-border-default bg-bg-surface px-2.5 py-1.5 text-xs text-ink-primary whitespace-nowrap shrink-0 tabular-nums"
-              title={`${listenerCount} ${
-                listenerCount === 1 ? 'ouvinte conectado' : 'ouvintes conectados'
-              } nesta sala em tempo real`}
-            >
-              <Users className="w-3.5 h-3.5 text-ink-muted shrink-0" strokeWidth={1.5} aria-hidden="true" />
-              <span className="font-semibold">{listenerCount}</span>
-              <span className="hidden 2xl:inline text-ink-muted">
-                {listenerCount === 1 ? 'ouvinte' : 'ouvintes'}
-              </span>
-            </div>
+            <ConnectedListenersPopover
+              listenerCount={listenerCount}
+              listeners={listeners}
+              hostOnline={hostOnline}
+              isHost={isHost}
+            />
 
             <div className="flex items-center rounded-sharp border border-border-default bg-bg-surface overflow-hidden shrink-0">
               <span
@@ -1938,6 +2014,21 @@ export const App: React.FC = () => {
               autoplayBlocked={autoplayBlocked}
               localVolume={localVolume}
               localMuted={localMuted}
+              localAmbientVolume={localAmbientVolume}
+              onAmbientVolumeChange={(v) => {
+                setLocalMuted(false);
+                setLocalAmbientVolume(v);
+                setStoredLocalAmbientVolume(v);
+              }}
+              onResetVolumes={() => {
+                setLocalMuted(false);
+                setLocalVolume(1);
+                setLocalAmbientVolume(1);
+                setStoredLocalMusicVolume(1);
+                setStoredLocalAmbientVolume(1);
+              }}
+              listenerName={listenerName}
+              onListenerNameChange={handleListenerNameChange}
               connStatus={connStatus}
               telemetry={telemetry}
               recentPulses={recentPulses}
@@ -1955,6 +2046,7 @@ export const App: React.FC = () => {
               onVolumeChange={(v) => {
                 setLocalMuted(false);
                 setLocalVolume(v);
+                setStoredLocalMusicVolume(v);
               }}
             />
           )}
@@ -2054,6 +2146,7 @@ export const App: React.FC = () => {
         onLocalVolumeChange={(v) => {
           setLocalMuted(false);
           setLocalVolume(v);
+          setStoredLocalMusicVolume(v);
         }}
         deckARef={deckARef}
         deckBRef={deckBRef}
@@ -2122,6 +2215,7 @@ export const App: React.FC = () => {
         roomCode={roomCode}
         hostOnline={hostOnline}
         listenerCount={listenerCount}
+        listeners={listeners}
         onForceResync={() => {
           triggerManualResyncRef.current();
           toast('Áudio e relógio ressincronizados.', 'success');

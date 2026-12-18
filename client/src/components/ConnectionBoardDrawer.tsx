@@ -5,6 +5,7 @@ import {
   Radio,
   RefreshCw,
   ShieldCheck,
+  User,
   Users,
   Volume2,
   VolumeX,
@@ -12,7 +13,8 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import type { ConnectionStatus, ConnectionTelemetry } from '../types';
+import type { ConnectionStatus, ConnectionTelemetry, RoomListener } from '../types';
+import { stripEmoji } from '../utils/icons';
 import { isUiSoundsEnabled, setUiSoundsEnabled, uiSounds } from '../utils/uiSounds';
 
 interface ConnectionBoardDrawerProps {
@@ -23,6 +25,7 @@ interface ConnectionBoardDrawerProps {
   roomCode: string;
   hostOnline: boolean;
   listenerCount: number;
+  listeners?: RoomListener[];
   onForceResync: () => void;
   onPingNow: () => void;
 }
@@ -41,6 +44,7 @@ export const ConnectionBoardDrawer: React.FC<ConnectionBoardDrawerProps> = ({
   roomCode,
   hostOnline,
   listenerCount,
+  listeners = [],
   onForceResync,
   onPingNow,
 }) => {
@@ -351,6 +355,58 @@ export const ConnectionBoardDrawer: React.FC<ConnectionBoardDrawerProps> = ({
                     {hostOnline ? 'Mestre online' : 'Mestre offline'}
                   </p>
                 </div>
+              </div>
+
+              {/* Lista compacta de ouvintes conectados */}
+              <div className="rounded-sharp border border-border-default bg-bg-base overflow-hidden">
+                <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-border-default">
+                  <span className="text-xs font-medium text-ink-primary">
+                    Ouvintes conectados
+                  </span>
+                  <span className="text-xs tabular-nums text-ink-dim">
+                    {listeners.length > 0 ? listeners.length : listenerCount}
+                  </span>
+                </div>
+
+                {listeners.length > 0 ? (
+                  <ul className="divide-y divide-border-default max-h-44 overflow-y-auto">
+                    {listeners.map((listener) => {
+                      const safeName = stripEmoji(listener.name);
+                      return (
+                        <li
+                          key={listener.id}
+                          className="flex items-center justify-between gap-2.5 px-3.5 py-2 text-xs"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <User
+                              className="w-3.5 h-3.5 text-ink-muted shrink-0"
+                              strokeWidth={1.5}
+                              aria-hidden="true"
+                            />
+                            <span
+                              className={
+                                safeName
+                                  ? 'text-ink-primary font-medium truncate'
+                                  : 'text-ink-muted truncate'
+                              }
+                            >
+                              {safeName || 'Ouvinte sem nome'}
+                            </span>
+                          </div>
+                          <span className="text-xs text-ink-dim shrink-0">Na sala</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className="px-3.5 py-3 text-xs text-ink-dim">
+                    {listenerCount > 0
+                      ? `${listenerCount} ${
+                          listenerCount === 1 ? 'ouvinte conectado' : 'ouvintes conectados'
+                        } sem identificação.`
+                      : 'Nenhum ouvinte conectado no momento.'}
+                  </p>
+                )}
               </div>
 
               {/* Acoes de recuperacao instantanea */}

@@ -34,6 +34,7 @@ function ensureDefaultRoom(now: string): void {
     ambientVolume: 0.35,
     hostOnline: false,
     listenerCount: 0,
+    listeners: [],
   };
 
   const randomToken = `tok_${crypto.randomBytes(18).toString('hex')}`;

@@ -12,6 +12,7 @@ import { isValidHostAuth } from '../middleware/auth';
 import type {
   ActiveSceneSummary,
   RepeatMode,
+  RoomListener,
   RoomPlaybackState,
   Track,
 } from '../types';
@@ -26,6 +27,25 @@ const HTTP_CLIENT_TTL_MS = 15 * 1000; // 15 seconds HTTP heartbeat window
 const PRESENCE_SWEEP_INTERVAL_MS = 5 * 1000; // 5 seconds periodic sweep
 const SOCKET_CMD_WINDOW_MS = 5 * 1000;
 const SOCKET_CMD_MAX_IN_WINDOW = 45; // allows smooth volume/seek drags while blocking spam
+const DISPLAY_NAME_MAX_LEN = 32;
+const FORBIDDEN_NAME_CHARS_RE =
+  /\p{Extended_Pictographic}|[\uFE0F\u200D\u2713\u2715\u2714\u2716\u2605\u2606\u25B6\u23F8\u23ED\u266A\u266B\u25CF\u25C0\u2192\u26A0\u2764]/gu;
+
+export function sanitizeDisplayName(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(FORBIDDEN_NAME_CHARS_RE, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, DISPLAY_NAME_MAX_LEN)
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+function presenceListenersKey(listeners: RoomListener[]): string {
+  return listeners.map((l) => `${l.id}:${l.name ?? ''}`).join('|');
+}
 
 function redisRoomKey(code: string): string {
   return `${REDIS_KEY_PREFIX}room:${code}`;
@@ -56,16 +76,21 @@ export function getRedisClient(): Redis | null {
 interface SocketPresenceEntry {
   isHost: boolean;
   clientId?: string;
+  displayName: string | null;
+  joinedAt: number;
 }
 
 interface HttpPresenceEntry {
   lastSeen: number;
   isHost: boolean;
+  displayName: string | null;
+  joinedAt: number;
 }
 
 export interface RoomPresence {
   listenerCount: number;
   hostOnline: boolean;
+  listeners: RoomListener[];
 }
 
 const activeRooms = new Map<string, RoomPlaybackState>();
@@ -136,16 +161,20 @@ export function computeRoomPresence(code: string, now = Date.now()): RoomPresenc
   const httpMap = roomHttpClients.get(upperCode);
 
   let hostOnline = false;
-  let listenerCount = 0;
+  const listeners: RoomListener[] = [];
   const connectedSocketClientIds = new Set<string>();
 
   if (socketMap) {
-    for (const meta of socketMap.values()) {
+    for (const [socketId, meta] of socketMap.entries()) {
       if (meta.clientId) connectedSocketClientIds.add(meta.clientId);
       if (meta.isHost) {
         hostOnline = true;
       } else {
-        listenerCount += 1;
+        listeners.push({
+          id: meta.clientId || socketId,
+          name: meta.displayName,
+          joinedAt: meta.joinedAt,
+        });
       }
     }
   }
@@ -164,7 +193,11 @@ export function computeRoomPresence(code: string, now = Date.now()): RoomPresenc
       if (entry.isHost) {
         hostOnline = true;
       } else {
-        listenerCount += 1;
+        listeners.push({
+          id: cid,
+          name: entry.displayName,
+          joinedAt: entry.joinedAt,
+        });
       }
     }
     if (httpMap.size === 0) {
@@ -172,7 +205,9 @@ export function computeRoomPresence(code: string, now = Date.now()): RoomPresenc
     }
   }
 
-  return { listenerCount, hostOnline };
+  listeners.sort((a, b) => a.joinedAt - b.joinedAt || a.id.localeCompare(b.id));
+
+  return { listenerCount: listeners.length, hostOnline, listeners };
 }
 
 function broadcastPresenceIfChanged(code: string, force = false): RoomPresence {
@@ -184,13 +219,15 @@ function broadcastPresenceIfChanged(code: string, force = false): RoomPresence {
   if (state) {
     state.listenerCount = presence.listenerCount;
     state.hostOnline = presence.hostOnline;
+    state.listeners = presence.listeners;
   }
 
   const changed =
     force ||
     !prev ||
     prev.listenerCount !== presence.listenerCount ||
-    prev.hostOnline !== presence.hostOnline;
+    prev.hostOnline !== presence.hostOnline ||
+    presenceListenersKey(prev.listeners) !== presenceListenersKey(presence.listeners);
 
   if (changed) {
     roomLastBroadcastPresence.set(upperCode, presence);
@@ -199,6 +236,7 @@ function broadcastPresenceIfChanged(code: string, force = false): RoomPresence {
         code: upperCode,
         listenerCount: presence.listenerCount,
         hostOnline: presence.hostOnline,
+        listeners: presence.listeners,
       });
     }
   }
@@ -209,7 +247,8 @@ function broadcastPresenceIfChanged(code: string, force = false): RoomPresence {
 export function touchRoomClient(
   code: string,
   clientId?: string,
-  isHost = false
+  isHost = false,
+  displayName?: string | null
 ): RoomPresence {
   const upperCode = code.trim().toUpperCase();
   const now = Date.now();
@@ -217,6 +256,9 @@ export function touchRoomClient(
 
   if (clientId && clientId.trim()) {
     const cleanId = clientId.trim();
+    const hasNameUpdate = displayName !== undefined;
+    const cleanName = hasNameUpdate ? sanitizeDisplayName(displayName) : null;
+
     // Only register HTTP presence if this clientId is not already connected via WebSocket
     const socketMap = roomSockets.get(upperCode);
     let hasLiveSocket = false;
@@ -224,6 +266,9 @@ export function touchRoomClient(
       for (const meta of socketMap.values()) {
         if (meta.clientId === cleanId) {
           hasLiveSocket = true;
+          if (hasNameUpdate) {
+            meta.displayName = cleanName;
+          }
           break;
         }
       }
@@ -232,7 +277,13 @@ export function touchRoomClient(
       if (!roomHttpClients.has(upperCode)) {
         roomHttpClients.set(upperCode, new Map());
       }
-      roomHttpClients.get(upperCode)!.set(cleanId, { lastSeen: now, isHost });
+      const existing = roomHttpClients.get(upperCode)!.get(cleanId);
+      roomHttpClients.get(upperCode)!.set(cleanId, {
+        lastSeen: now,
+        isHost,
+        displayName: hasNameUpdate ? cleanName : existing?.displayName ?? null,
+        joinedAt: existing?.joinedAt ?? now,
+      });
     }
   }
 
@@ -363,6 +414,7 @@ export function scheduleRoomAutoAdvance(state: RoomPlaybackState): void {
     const presence = computeRoomPresence(upperCode, now);
     live.listenerCount = presence.listenerCount;
     live.hostOnline = presence.hostOnline;
+    live.listeners = presence.listeners;
     live.activeSceneSummary = buildActiveSceneSummary(live.activeSceneId);
 
     persistRoomState(live);
@@ -460,6 +512,7 @@ function hydrateRoomState(
     ambientVolume: typeof parsed.ambientVolume === 'number' ? parsed.ambientVolume : 0.35,
     hostOnline: presence.hostOnline,
     listenerCount: presence.listenerCount,
+    listeners: presence.listeners,
   };
 }
 
@@ -494,6 +547,7 @@ export function findExistingRoomSync(code: string): {
   const presence = computeRoomPresence(upperCode);
   state.listenerCount = presence.listenerCount;
   state.hostOnline = presence.hostOnline;
+  state.listeners = presence.listeners;
   state.activeSceneSummary = buildActiveSceneSummary(state.activeSceneId) || state.activeSceneSummary;
   state.serverNow = Date.now();
   roomLastActivity.set(upperCode, Date.now());
@@ -585,6 +639,7 @@ export function loadOrCreateRoom(code: string, name?: string): {
     ambientVolume: 0.35,
     hostOnline: presence.hostOnline,
     listenerCount: presence.listenerCount,
+    listeners: presence.listeners,
   };
 
   db.prepare(`
@@ -939,6 +994,7 @@ export function executeHostCommand(
   const presence = touchRoomClient(code, payload.clientId, true);
   state.listenerCount = presence.listenerCount;
   state.hostOnline = presence.hostOnline;
+  state.listeners = presence.listeners;
 
   if (shouldPersist) {
     persistRoomState(state);
@@ -1004,7 +1060,13 @@ export function setupSocketServer(io: Server): void {
     socket.on(
       'room:join',
       async (
-        payload: { code?: string; password?: string; hostToken?: string; clientId?: string },
+        payload: {
+          code?: string;
+          password?: string;
+          hostToken?: string;
+          clientId?: string;
+          displayName?: string | null;
+        },
         ack?: (res: {
           ok: boolean;
           notFound?: boolean;
@@ -1050,7 +1112,19 @@ export function setupSocketServer(io: Server): void {
         if (!roomSockets.has(code)) {
           roomSockets.set(code, new Map());
         }
-        roomSockets.get(code)!.set(socket.id, { isHost, clientId: cleanClientId });
+        const existingEntry = roomSockets.get(code)!.get(socket.id);
+        const hasNameField = payload !== null && typeof payload === 'object' && 'displayName' in payload;
+        const resolvedName = hasNameField
+          ? sanitizeDisplayName(payload?.displayName)
+          : existingEntry?.displayName ?? null;
+        const now = Date.now();
+
+        roomSockets.get(code)!.set(socket.id, {
+          isHost,
+          clientId: cleanClientId,
+          displayName: resolvedName,
+          joinedAt: existingEntry?.joinedAt ?? now,
+        });
 
         // Remove any duplicate HTTP presence entry for this same clientId
         if (cleanClientId) {
@@ -1059,9 +1133,9 @@ export function setupSocketServer(io: Server): void {
 
         const { state, hostToken } = found;
         const presence = broadcastPresenceIfChanged(code, true);
-        const now = Date.now();
         state.listenerCount = presence.listenerCount;
         state.hostOnline = presence.hostOnline;
+        state.listeners = presence.listeners;
         state.activeSceneSummary = buildActiveSceneSummary(state.activeSceneId);
         state.serverNow = now;
 
@@ -1085,10 +1159,42 @@ export function setupSocketServer(io: Server): void {
       }
     );
 
+    // Optional listener display name update (no login required, persisted only in browser)
+    socket.on(
+      'room:set_name',
+      (
+        payload: { code?: string; displayName?: string | null },
+        ack?: (res: { ok: boolean; displayName: string | null; listeners?: RoomListener[] }) => void
+      ) => {
+        const targetCode = (payload?.code || joinedRoomCode || '').trim().toUpperCase();
+        if (!targetCode || targetCode !== joinedRoomCode) {
+          if (typeof ack === 'function') {
+            ack({ ok: false, displayName: null });
+          }
+          return;
+        }
+
+        const cleanName = sanitizeDisplayName(payload?.displayName);
+        const entry = roomSockets.get(targetCode)?.get(socket.id);
+        if (entry) {
+          entry.displayName = cleanName;
+        }
+
+        const presence = broadcastPresenceIfChanged(targetCode, true);
+        if (typeof ack === 'function') {
+          ack({
+            ok: true,
+            displayName: cleanName,
+            listeners: presence.listeners,
+          });
+        }
+      }
+    );
+
     // Lightweight listener/host atmosphere pulse (Bencho engagement, strictly whitelisted, throttled)
     socket.on(
       'room:pulse',
-      (payload: { code?: string; kind?: string }) => {
+      (payload: { code?: string; kind?: string; senderName?: string | null }) => {
         const now = Date.now();
         if (now - lastPulseAt < 1500) return;
         const kind = typeof payload?.kind === 'string' ? payload.kind.trim().toLowerCase() : '';
@@ -1096,11 +1202,19 @@ export function setupSocketServer(io: Server): void {
         const targetCode = (payload?.code || joinedRoomCode || '').trim().toUpperCase();
         if (!targetCode || targetCode !== joinedRoomCode) return;
 
+        const entry = roomSockets.get(targetCode)?.get(socket.id);
+        const senderIsHost = Boolean(entry?.isHost);
+        const senderName = senderIsHost
+          ? sanitizeDisplayName(payload?.senderName) ?? sanitizeDisplayName(entry?.displayName) ?? 'Mestre'
+          : sanitizeDisplayName(entry?.displayName) ?? sanitizeDisplayName(payload?.senderName);
+
         lastPulseAt = now;
         io.to(targetCode).emit('room:pulse', {
           id: `${now}-${crypto.randomBytes(3).toString('hex')}`,
           code: targetCode,
           kind,
+          senderName,
+          senderIsHost,
           sentAt: now,
         });
       }

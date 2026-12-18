@@ -75,6 +75,9 @@ const STORAGE_PASS_KEY = 'ambiencia_host_password';
 const STORAGE_TOKEN_KEY = 'ambiencia_host_token';
 const STORAGE_CLIENT_ID_KEY = 'ambiencia_client_id';
 const STORAGE_PROFILE_ID_KEY = 'ambiencia_master_profile_id';
+const STORAGE_LISTENER_NAME_KEY = 'ambiencia_listener_name';
+const STORAGE_LOCAL_MUSIC_VOL_KEY = 'ambiencia_local_music_volume';
+const STORAGE_LOCAL_AMBIENT_VOL_KEY = 'ambiencia_local_ambient_volume';
 
 export const API_BASE_URL = (
   (import.meta.env.VITE_API_URL as string | undefined) ||
@@ -125,6 +128,65 @@ export function setStoredProfileId(profileId: string): void {
     localStorage.setItem(STORAGE_PROFILE_ID_KEY, profileId);
   } else {
     localStorage.removeItem(STORAGE_PROFILE_ID_KEY);
+  }
+}
+
+export function getStoredListenerName(): string {
+  try {
+    return (localStorage.getItem(STORAGE_LISTENER_NAME_KEY) || '').trim().slice(0, 32);
+  } catch {
+    return '';
+  }
+}
+
+export function setStoredListenerName(name: string): void {
+  try {
+    const cleaned = name.trim().slice(0, 32);
+    if (cleaned) {
+      localStorage.setItem(STORAGE_LISTENER_NAME_KEY, cleaned);
+    } else {
+      localStorage.removeItem(STORAGE_LISTENER_NAME_KEY);
+    }
+  } catch {
+    // Ignore storage quota or private-mode errors
+  }
+}
+
+function readStoredVolume(key: string, fallback: number): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    const parsed = parseFloat(raw);
+    if (!Number.isFinite(parsed)) return fallback;
+    return Math.max(0, Math.min(1, parsed));
+  } catch {
+    return fallback;
+  }
+}
+
+export function getStoredLocalMusicVolume(): number {
+  return readStoredVolume(STORAGE_LOCAL_MUSIC_VOL_KEY, 1);
+}
+
+export function setStoredLocalMusicVolume(volume: number): void {
+  try {
+    const clamped = Math.max(0, Math.min(1, volume));
+    localStorage.setItem(STORAGE_LOCAL_MUSIC_VOL_KEY, String(clamped));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function getStoredLocalAmbientVolume(): number {
+  return readStoredVolume(STORAGE_LOCAL_AMBIENT_VOL_KEY, 1);
+}
+
+export function setStoredLocalAmbientVolume(volume: number): void {
+  try {
+    const clamped = Math.max(0, Math.min(1, volume));
+    localStorage.setItem(STORAGE_LOCAL_AMBIENT_VOL_KEY, String(clamped));
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -438,9 +500,14 @@ export const api = {
     isHost?: boolean;
     hostToken?: string;
   }> {
-    const clientId = getClientId();
+    const params = new URLSearchParams();
+    params.set('clientId', getClientId());
+    const storedName = getStoredListenerName();
+    if (storedName) {
+      params.set('displayName', storedName);
+    }
     const res = await fetch(
-      apiUrl(`/api/rooms/${encodeURIComponent(code)}?clientId=${encodeURIComponent(clientId)}`),
+      apiUrl(`/api/rooms/${encodeURIComponent(code)}?${params.toString()}`),
       {
         headers: authHeaders(),
       }

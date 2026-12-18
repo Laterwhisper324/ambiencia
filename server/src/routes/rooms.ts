@@ -100,6 +100,10 @@ roomsRouter.get('/:code', async (req: Request, res: Response) => {
   try {
     const code = req.params.code.trim().toUpperCase();
     const clientId = typeof req.query.clientId === 'string' ? req.query.clientId : undefined;
+    const rawDisplayName =
+      typeof req.query.displayName === 'string'
+        ? req.query.displayName
+        : (req.headers['x-listener-name'] as string | undefined);
     const password = req.headers['x-host-password'] as string | undefined;
     const token = req.headers['x-host-token'] as string | undefined;
 
@@ -114,9 +118,10 @@ roomsRouter.get('/:code', async (req: Request, res: Response) => {
 
     const { state, hostToken } = found;
     const isHost = isValidHostAuth(password, token, code);
-    const presence = touchRoomClient(code, clientId, isHost);
+    const presence = touchRoomClient(code, clientId, isHost, rawDisplayName);
     state.listenerCount = presence.listenerCount;
     state.hostOnline = presence.hostOnline;
+    state.listeners = presence.listeners;
     const now = Date.now();
 
     res.json({
@@ -124,6 +129,7 @@ roomsRouter.get('/:code', async (req: Request, res: Response) => {
         ...state,
         listenerCount: presence.listenerCount,
         hostOnline: presence.hostOnline,
+        listeners: presence.listeners,
         positionSec: computeCurrentPosition(state, now),
         updatedAt: now,
         serverNow: now,

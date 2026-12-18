@@ -59,6 +59,12 @@ export interface ActiveSceneSummary {
   color: string;
 }
 
+export interface RoomListener {
+  id: string;
+  name: string | null;
+  joinedAt: number;
+}
+
 export interface RoomPlaybackState {
   code: string;
   name: string;
@@ -82,4 +88,5 @@ export interface RoomPlaybackState {
   ambientVolume: number;
   hostOnline: boolean;
   listenerCount: number;
+  listeners: RoomListener[];
 }

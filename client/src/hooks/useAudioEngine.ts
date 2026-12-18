@@ -8,6 +8,8 @@ interface UseAudioEngineOptions {
   roomStateRef: React.RefObject<RoomPlaybackState | null>;
   isHostRef: React.RefObject<boolean>;
   localVolume: number;
+  localAmbientVolume?: number;
+  useSeparateAmbientVolume?: boolean;
   localMuted: boolean;
   listenerUnlocked: boolean;
   listenerUnlockedRef: React.MutableRefObject<boolean>;
@@ -27,6 +29,8 @@ export function useAudioEngine({
   roomStateRef,
   isHostRef,
   localVolume,
+  localAmbientVolume = 1,
+  useSeparateAmbientVolume = false,
   localMuted,
   listenerUnlocked,
   listenerUnlockedRef,
@@ -54,28 +58,49 @@ export function useAudioEngine({
   const effectiveMusicVolRef = useRef<number>(0.85);
   const effectiveAmbientVolRef = useRef<number>(0.35);
 
+  const localVolumeRef = useRef<number>(localVolume);
+  const localAmbientVolumeRef = useRef<number>(localAmbientVolume);
+  const useSeparateAmbientRef = useRef<boolean>(useSeparateAmbientVolume);
+  const localMutedRef = useRef<boolean>(localMuted);
+
+  localVolumeRef.current = localVolume;
+  localAmbientVolumeRef.current = localAmbientVolume;
+  useSeparateAmbientRef.current = useSeparateAmbientVolume;
+  localMutedRef.current = localMuted;
+
   const computeEffectiveMusicVolume = useCallback(
     (state: RoomPlaybackState | null): number => {
-      if (localMuted) return 0;
+      if (localMutedRef.current) return 0;
       const roomVol = state?.volume ?? 0.85;
-      return Math.max(0, Math.min(1, roomVol * localVolume));
+      return Math.max(0, Math.min(1, roomVol * localVolumeRef.current));
     },
-    [localMuted, localVolume]
+    []
   );
 
   const computeEffectiveAmbientVolume = useCallback(
     (state: RoomPlaybackState | null): number => {
-      if (localMuted) return 0;
+      if (localMutedRef.current) return 0;
       const ambVol = state?.ambientVolume ?? 0.35;
-      return Math.max(0, Math.min(1, ambVol * localVolume));
+      const scale = useSeparateAmbientRef.current
+        ? localAmbientVolumeRef.current
+        : localVolumeRef.current;
+      return Math.max(0, Math.min(1, ambVol * scale));
     },
-    [localMuted, localVolume]
+    []
   );
 
   useEffect(() => {
     effectiveMusicVolRef.current = computeEffectiveMusicVolume(roomState);
     effectiveAmbientVolRef.current = computeEffectiveAmbientVolume(roomState);
-  }, [roomState, computeEffectiveMusicVolume, computeEffectiveAmbientVolume]);
+  }, [
+    roomState,
+    localVolume,
+    localAmbientVolume,
+    useSeparateAmbientVolume,
+    localMuted,
+    computeEffectiveMusicVolume,
+    computeEffectiveAmbientVolume,
+  ]);
 
   const safePlayAudio = useCallback(
     (el: HTMLAudioElement) => {
@@ -376,12 +401,20 @@ export function useAudioEngine({
     ]
   );
 
-  // Re-apply volumes whenever localVolume, localMuted, or listenerUnlocked changes
+  // Re-apply volumes whenever localVolume, localAmbientVolume, localMuted, or listenerUnlocked changes
   useEffect(() => {
     if (roomStateRef.current && listenerUnlocked) {
       applyPlaybackStateToEngines(roomStateRef.current, false, false);
     }
-  }, [localVolume, localMuted, listenerUnlocked, roomStateRef, applyPlaybackStateToEngines]);
+  }, [
+    localVolume,
+    localAmbientVolume,
+    useSeparateAmbientVolume,
+    localMuted,
+    listenerUnlocked,
+    roomStateRef,
+    applyPlaybackStateToEngines,
+  ]);
 
   // Resync MP3 & YouTube playback when returning to a backgrounded tab
   const handleVisibilityResync = useCallback(() => {

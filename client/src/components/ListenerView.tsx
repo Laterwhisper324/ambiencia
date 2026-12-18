@@ -1,15 +1,21 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
   ArrowUpRight,
+  Check,
   CloudRain,
   Headphones,
+  Music,
+  Pencil,
   Radio,
   RefreshCw,
+  RotateCcw,
+  User,
   Users,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import type {
   ActiveSceneSummary,
@@ -19,7 +25,7 @@ import type {
   RoomPlaybackState,
   RoomPulseEvent,
 } from '../types';
-import { SceneIcon, stripEmoji } from '../utils/icons';
+import { SceneIcon, stripEmoji, stripEmojiInput } from '../utils/icons';
 import { EqualizerBars } from './EqualizerBars';
 import { AmbientWaveCanvas } from './AmbientWaveCanvas';
 import { AtmospherePulseBar } from './AtmospherePulseBar';
@@ -37,6 +43,11 @@ interface ListenerViewProps {
   autoplayBlocked: boolean;
   localVolume: number;
   localMuted: boolean;
+  localAmbientVolume?: number;
+  onAmbientVolumeChange?: (vol: number) => void;
+  onResetVolumes?: () => void;
+  listenerName?: string;
+  onListenerNameChange?: (name: string) => void;
   connStatus: ConnectionStatus;
   telemetry: ConnectionTelemetry;
   recentPulses: RoomPulseEvent[];
@@ -62,6 +73,11 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
   autoplayBlocked,
   localVolume,
   localMuted,
+  localAmbientVolume = 1,
+  onAmbientVolumeChange,
+  onResetVolumes,
+  listenerName = '',
+  onListenerNameChange,
   connStatus,
   telemetry,
   recentPulses,
@@ -75,12 +91,80 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
   onToggleMute,
   onVolumeChange,
 }) => {
-  const effectiveVolumePct = localMuted ? 0 : Math.round(localVolume * 100);
+  const [entryName, setEntryName] = useState<string>(() => stripEmojiInput(listenerName).slice(0, 32));
+  const [editingName, setEditingName] = useState<boolean>(false);
+  const [nameDraft, setNameDraft] = useState<string>(() => stripEmojiInput(listenerName).slice(0, 32));
+  const lastNonZeroAmbientRef = useRef<number>(localAmbientVolume > 0 ? localAmbientVolume : 1);
+
+  useEffect(() => {
+    const cleaned = stripEmojiInput(listenerName).slice(0, 32);
+    setEntryName(cleaned);
+    if (!editingName) {
+      setNameDraft(cleaned);
+    }
+  }, [listenerName, editingName]);
+
+  useEffect(() => {
+    if (localAmbientVolume > 0) {
+      lastNonZeroAmbientRef.current = localAmbientVolume;
+    }
+  }, [localAmbientVolume]);
+
+  const effectiveMusicPct = localMuted ? 0 : Math.round(localVolume * 100);
+  const effectiveAmbientPct = localMuted ? 0 : Math.round(localAmbientVolume * 100);
+  const isAmbientMuted = localMuted || localAmbientVolume <= 0.005;
+  const hasCustomBalance =
+    localMuted ||
+    Math.abs(localVolume - 1) > 0.005 ||
+    Math.abs(localAmbientVolume - 1) > 0.005;
+
   const safeRoomName = stripEmoji(roomState?.name) || 'Sala sincronizada';
   const safeSceneName = stripEmoji(activeScene?.name) || 'Aguardando cena';
   const safeTrackTitle =
     stripEmoji(roomState?.currentTrack?.title) || 'Nenhuma faixa em reprodução no momento';
   const safeAmbientTitle = stripEmoji(roomState?.ambientTrack?.title);
+  const safeListenerName = stripEmoji(listenerName).slice(0, 32);
+
+  const handleToggleAmbientMute = () => {
+    uiSounds.tap();
+    if (localMuted) {
+      onToggleMute();
+      const restore = lastNonZeroAmbientRef.current > 0 ? lastNonZeroAmbientRef.current : 1;
+      onAmbientVolumeChange?.(restore);
+      return;
+    }
+    if (localAmbientVolume > 0.005) {
+      lastNonZeroAmbientRef.current = localAmbientVolume;
+      onAmbientVolumeChange?.(0);
+    } else {
+      const restore = lastNonZeroAmbientRef.current > 0 ? lastNonZeroAmbientRef.current : 1;
+      onAmbientVolumeChange?.(restore);
+    }
+  };
+
+  const handleResetAllVolumes = () => {
+    uiSounds.tap();
+    if (onResetVolumes) {
+      onResetVolumes();
+      return;
+    }
+    if (localMuted) onToggleMute();
+    onVolumeChange(1);
+    onAmbientVolumeChange?.(1);
+  };
+
+  const handleCommitInlineName = () => {
+    const cleaned = stripEmoji(nameDraft).slice(0, 32);
+    onListenerNameChange?.(cleaned);
+    setNameDraft(cleaned);
+    setEditingName(false);
+    uiSounds.tap();
+  };
+
+  const handleCancelInlineName = () => {
+    setNameDraft(stripEmojiInput(listenerName).slice(0, 32));
+    setEditingName(false);
+  };
 
   if (roomNotFoundError) {
     return (
@@ -242,15 +326,24 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
             </div>
           </div>
 
-          {/* Onda atmosferica monocromatica (ReactBits / Skiper UI) */}
+          {/* Onda atmosferica monocromatica */}
           <div className="px-6 xl:px-8 pb-3">
             <AmbientWaveCanvas isPlaying={Boolean(roomState?.isPlaying && listenerUnlocked)} />
           </div>
 
-          {/* Acao de desbloqueio de audio OU controle unico de volume */}
+          {/* Acao de desbloqueio de audio OU equilibrio independente (Musica + Ambiente) */}
           <div className="divider-dotted px-6 xl:px-8 py-6">
             {!listenerUnlocked ? (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const cleaned = stripEmoji(entryName).slice(0, 32);
+                  onListenerNameChange?.(cleaned);
+                  uiSounds.success();
+                  onUnlockAudio();
+                }}
+                className="space-y-4"
+              >
                 <div className="space-y-1">
                   <p className="text-sm font-medium text-ink-primary">
                     {autoplayBlocked
@@ -259,34 +352,70 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
                   </p>
                   <p className="text-xs text-ink-muted">
                     {autoplayBlocked
-                      ? 'Clique no botão ao lado para autorizar o áudio neste dispositivo.'
+                      ? 'Clique abaixo para autorizar o áudio neste dispositivo.'
                       : 'Ao entrar, o áudio acompanha o mestre automaticamente no ponto exato da trilha.'}
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    uiSounds.success();
-                    onUnlockAudio();
-                  }}
-                  className="btn-primary px-6 py-3 text-xs uppercase shrink-0"
-                >
-                  <Headphones className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-                  <span>
-                    {autoplayBlocked ? 'Clique para ativar o som' : 'Entrar e ouvir'}
-                  </span>
-                  <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
-                </button>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 text-xs text-ink-muted">
-                    <Headphones className="w-3.5 h-3.5 text-ink-primary" strokeWidth={1.5} aria-hidden="true" />
-                    <label htmlFor="listener-local-volume">Volume neste dispositivo</label>
+                <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                  <div className="flex-1 min-w-0 space-y-1.5">
+                    <label
+                      htmlFor="listener-entry-name"
+                      className="block text-xs text-ink-muted"
+                    >
+                      Seu nome ou personagem (opcional)
+                    </label>
+                    <input
+                      id="listener-entry-name"
+                      type="text"
+                      value={entryName}
+                      onChange={(e) =>
+                        setEntryName(stripEmojiInput(e.target.value).slice(0, 32))
+                      }
+                      maxLength={32}
+                      placeholder="Ex.: Lyra, Bárbaro, Mesa 02"
+                      className="w-full rounded-sharp border border-border-default bg-bg-base px-3.5 py-2.5 text-sm text-ink-primary placeholder-ink-dim focus:border-border-strong"
+                    />
                   </div>
-                  <div className="flex items-center gap-3">
+
+                  <button
+                    type="submit"
+                    className="btn-primary px-6 py-2.5 text-xs uppercase shrink-0 h-[42px]"
+                  >
+                    <Headphones className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
+                    <span>
+                      {autoplayBlocked ? 'Clique para ativar o som' : 'Entrar e ouvir'}
+                    </span>
+                    <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                  </button>
+                </div>
+
+                <p className="text-xs text-ink-dim">
+                  Salvo apenas neste navegador, sem login.
+                </p>
+              </form>
+            ) : (
+              <div className="space-y-5">
+                {/* Cabecalho do equilibrio + acoes rapidas */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 text-xs text-ink-primary font-medium">
+                    <Headphones className="w-3.5 h-3.5 text-ink-primary" strokeWidth={1.5} aria-hidden="true" />
+                    <span>Equilíbrio neste dispositivo</span>
+                  </div>
+
+                  <div className="flex items-center gap-4">
+                    {hasCustomBalance && (
+                      <button
+                        type="button"
+                        onClick={handleResetAllVolumes}
+                        className="btn-link text-xs"
+                        title="Restaurar Música e Ambiente para 100%"
+                      >
+                        <RotateCcw className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
+                        <span>Restaurar</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => {
@@ -299,45 +428,212 @@ export const ListenerView: React.FC<ListenerViewProps> = ({
                       <RefreshCw className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
                       <span>Ressincronizar</span>
                     </button>
-                    <span className="text-xs font-medium tabular-nums text-ink-primary w-9 text-right">
-                      {effectiveVolumePct}%
-                    </span>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      uiSounds.tap();
-                      onToggleMute();
-                    }}
-                    aria-label={localMuted ? 'Reativar som local' : 'Silenciar som local'}
-                    aria-pressed={localMuted}
-                    className="btn-outline w-9 h-9 p-0 shrink-0"
-                  >
-                    {localMuted || localVolume === 0 ? (
-                      <VolumeX className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-                    ) : (
-                      <Volume2 className="w-4 h-4" strokeWidth={1.5} aria-hidden="true" />
-                    )}
-                  </button>
-                  <input
-                    id="listener-local-volume"
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={localMuted ? 0 : localVolume}
-                    onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
-                    className="flex-1 cursor-pointer"
-                  />
+                {/* Dois sliders independentes: Musica e Ambiente */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Slider 1: Musica */}
+                  <div className="rounded-sharp border border-border-default bg-bg-base p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <label
+                          htmlFor="listener-local-volume"
+                          className="flex items-center gap-1.5 text-xs font-medium text-ink-primary"
+                        >
+                          <Music className="w-3.5 h-3.5 text-ink-muted shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                          <span>Música</span>
+                        </label>
+                        <p className="text-xs text-ink-dim truncate mt-0.5">
+                          {localMuted ? 'Som geral silenciado' : 'Trilha principal da sala'}
+                        </p>
+                      </div>
+                      <span className="text-xs font-medium tabular-nums text-ink-primary shrink-0">
+                        {effectiveMusicPct}%
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          uiSounds.tap();
+                          onToggleMute();
+                        }}
+                        aria-label={localMuted ? 'Reativar som geral' : 'Silenciar som geral'}
+                        aria-pressed={localMuted}
+                        title={localMuted ? 'Reativar som geral' : 'Silenciar som geral'}
+                        className="btn-outline w-8 h-8 p-0 shrink-0"
+                      >
+                        {localMuted || localVolume === 0 ? (
+                          <VolumeX className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                        ) : (
+                          <Volume2 className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                        )}
+                      </button>
+                      <input
+                        id="listener-local-volume"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={localMuted ? 0 : localVolume}
+                        onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
+                        className="flex-1 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Slider 2: Ambiente */}
+                  <div className="rounded-sharp border border-border-default bg-bg-base p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <label
+                          htmlFor="listener-ambient-volume"
+                          className="flex items-center gap-1.5 text-xs font-medium text-ink-primary"
+                        >
+                          <CloudRain className="w-3.5 h-3.5 text-ink-muted shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                          <span>Ambiente</span>
+                        </label>
+                        <p className="text-xs text-ink-dim truncate mt-0.5">
+                          {roomState?.ambientTrack && safeAmbientTitle
+                            ? safeAmbientTitle
+                            : 'Sem camada ativa (pré-ajuste)'}
+                        </p>
+                      </div>
+                      <span className="text-xs font-medium tabular-nums text-ink-primary shrink-0">
+                        {effectiveAmbientPct}%
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleToggleAmbientMute}
+                        aria-label={
+                          isAmbientMuted
+                            ? 'Reativar camada ambiente'
+                            : 'Silenciar camada ambiente'
+                        }
+                        aria-pressed={isAmbientMuted}
+                        title={
+                          isAmbientMuted
+                            ? 'Reativar camada ambiente'
+                            : 'Silenciar camada ambiente'
+                        }
+                        className="btn-outline w-8 h-8 p-0 shrink-0"
+                      >
+                        {isAmbientMuted ? (
+                          <VolumeX className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                        ) : (
+                          <CloudRain className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                        )}
+                      </button>
+                      <input
+                        id="listener-ambient-volume"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        value={localMuted ? 0 : localAmbientVolume}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value);
+                          if (localMuted) onToggleMute();
+                          if (val > 0) lastNonZeroAmbientRef.current = val;
+                          onAmbientVolumeChange?.(val);
+                        }}
+                        className="flex-1 cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Chip compacto de identificacao do ouvinte com edicao inline */}
+                <div className="divider-dotted pt-4 flex flex-wrap items-center justify-between gap-3">
+                  {editingName ? (
+                    <div className="flex items-center gap-2 w-full sm:w-auto flex-1">
+                      <label htmlFor="listener-inline-name" className="sr-only">
+                        Editar seu nome na mesa
+                      </label>
+                      <input
+                        id="listener-inline-name"
+                        type="text"
+                        value={nameDraft}
+                        onChange={(e) =>
+                          setNameDraft(stripEmojiInput(e.target.value).slice(0, 32))
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleCommitInlineName();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            handleCancelInlineName();
+                          }
+                        }}
+                        maxLength={32}
+                        placeholder="Seu nome ou personagem"
+                        autoFocus
+                        className="flex-1 max-w-xs rounded-sharp border border-border-strong bg-bg-base px-3 py-1.5 text-xs text-ink-primary placeholder-ink-dim"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleCommitInlineName}
+                        aria-label="Salvar nome"
+                        className="btn-primary px-2.5 py-1.5 text-xs"
+                      >
+                        <Check className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden="true" />
+                        <span>Salvar</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCancelInlineName}
+                        aria-label="Cancelar edição do nome"
+                        className="btn-outline px-2 py-1.5 text-xs"
+                      >
+                        <X className="w-3.5 h-3.5" strokeWidth={1.5} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="inline-flex items-center gap-2 rounded-sharp border border-border-default bg-bg-base px-3 py-1.5 text-xs">
+                      <User className="w-3.5 h-3.5 text-ink-muted shrink-0" strokeWidth={1.5} aria-hidden="true" />
+                      {safeListenerName ? (
+                        <span className="text-ink-muted">
+                          Na mesa como:{' '}
+                          <strong className="font-medium text-ink-primary">
+                            {safeListenerName}
+                          </strong>
+                        </span>
+                      ) : (
+                        <span className="text-ink-muted">Entrou sem nome</span>
+                      )}
+                      {onListenerNameChange && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            uiSounds.tap();
+                            setNameDraft(stripEmojiInput(listenerName).slice(0, 32));
+                            setEditingName(true);
+                          }}
+                          className="btn-link text-xs ml-1"
+                          title="Alterar como seu nome aparece na mesa"
+                        >
+                          <Pencil className="w-3 h-3" strokeWidth={1.5} aria-hidden="true" />
+                          <span>Editar</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  <span className="text-xs text-ink-dim">
+                    Ajustes salvos apenas neste navegador
+                  </span>
                 </div>
               </div>
             )}
           </div>
 
-          {/* Pulso da Mesa (Bencho): reacoes silenciosas dos participantes */}
+          {/* Pulso da Mesa: reacoes silenciosas dos participantes */}
           <div className="divider-dotted px-6 xl:px-8 py-4 bg-bg-base">
             <AtmospherePulseBar
               recentPulses={recentPulses}

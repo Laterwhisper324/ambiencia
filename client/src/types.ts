@@ -8,7 +8,15 @@ export interface RoomPulseEvent {
   id: string;
   code: string;
   kind: PulseKind;
+  senderName?: string | null;
+  senderIsHost?: boolean;
   sentAt: number;
+}
+
+export interface RoomListener {
+  id: string;
+  name: string | null;
+  joinedAt: number;
 }
 
 export interface LatencySample {
@@ -112,5 +120,6 @@ export interface RoomPlaybackState {
   ambientIsPlaying: boolean;
   ambientVolume: number;
   listenerCount: number;
+  listeners?: RoomListener[];
   hostOnline?: boolean;
 }
