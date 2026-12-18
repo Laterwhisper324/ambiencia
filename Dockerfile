@@ -5,7 +5,7 @@ FROM node:22-bookworm-slim AS client-builder
 
 WORKDIR /app/client
 COPY client/package*.json ./
-RUN npm install --include=dev
+RUN npm install --include=dev --no-audit --no-fund
 COPY client/ ./
 RUN npm run build
 
@@ -16,7 +16,7 @@ FROM node:22-bookworm-slim AS server-builder
 
 WORKDIR /app/server
 COPY server/package*.json ./
-RUN npm install --include=dev
+RUN npm install --include=dev --no-audit --no-fund
 COPY server/ ./
 RUN npm run build && npm prune --omit=dev
 

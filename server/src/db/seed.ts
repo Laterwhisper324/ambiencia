@@ -136,6 +136,9 @@ export async function ensureSeedData(): Promise<void> {
   for (const item of demoFiles) {
     const exists = await storage.fileExists(item.filename);
     if (!exists) {
+      // Yield to the event loop between synthesized WAV buffers so Render Free 0.1 vCPU
+      // stays immediately responsive to /health and / requests during cold boot.
+      await new Promise<void>((resolve) => setImmediate(resolve));
       const buf = generateDemoAudioBuffer(item.preset, item.durationSec);
       await storage.saveFile(buf, item.filename, 'audio/wav', item.filename);
     }

@@ -92,17 +92,23 @@ const healthHandler: express.RequestHandler = (_req, res) => {
 app.get('/api/health', healthHandler);
 app.get('/health', healthHandler);
 
-// Ensure SQLite schema and seed data are initialized in the background while port is already bound
-const seedReadyPromise = ensureSeedData()
-  .catch((err) => {
-    console.error('[Seed] Erro ao inicializar dados:', err);
-  })
-  .finally(() => {
-    seedReady = true;
-  });
+// Lazy background seed/hydration initializer so server.listen() ALWAYS binds the port first
+let seedReadyPromise: Promise<void> | null = null;
 
-app.use(async (req, _res, next) => {
-  // Never block healthcheck or static assets while hydrating
+function getSeedReadyPromise(): Promise<void> {
+  if (!seedReadyPromise) {
+    seedReadyPromise = ensureSeedData()
+      .catch((err) => {
+        console.error('[Seed] Erro ao inicializar dados:', err);
+      })
+      .finally(() => {
+        seedReady = true;
+      });
+  }
+  return seedReadyPromise;
+}
+
+const waitForSeedReady: express.RequestHandler = async (req, _res, next) => {
   if (
     req.path === '/health' ||
     req.path === '/api/health' ||
@@ -113,12 +119,12 @@ app.use(async (req, _res, next) => {
     return;
   }
   try {
-    await seedReadyPromise;
+    await getSeedReadyPromise();
   } catch (err) {
     console.error('[Seed Middleware] Erro:', err);
   }
   next();
-});
+};
 
 // Separate read vs write rate limiters so shared NAT/Wi-Fi events don't hit 429 on reads
 const readApiLimiter = rateLimit({
@@ -144,6 +150,12 @@ const writeApiLimiter = rateLimit({
 
 app.use('/api', readApiLimiter);
 app.use('/api', writeApiLimiter);
+
+// Wait for DB/cloud hydration ONLY on API endpoints (never block /, /health, /ping, or static assets)
+app.use(
+  ['/api', '/profiles', '/tracks', '/playlists', '/scenes', '/rooms', '/backup'],
+  waitForSeedReady
+);
 
 // Mount API routes (both with and without /api prefix for Vercel Services compatibility)
 app.use('/api/profiles', profilesRouter);
@@ -220,7 +232,7 @@ if (!process.env.VERCEL) {
 
   setupSocketServer(io);
 
-  // Bind port IMMEDIATELY so Render port scanner detects the open port in <1s
+  // Bind port IMMEDIATELY so Render port scanner & health checks succeed in <1s
   server.listen(config.port, '0.0.0.0', () => {
     console.log(`========================================================`);
     console.log(`[server] Ambiência Server escutando em 0.0.0.0:${config.port}`);
@@ -228,17 +240,24 @@ if (!process.env.VERCEL) {
     console.log(`[db] SQLite DB: ${config.databasePath}`);
     console.log(`[auth] Senha Anfitrião: [Protegida]`);
     console.log(`========================================================`);
-  });
 
-  seedReadyPromise.then(() => {
-    const syncStatus = getCloudSyncStatus();
-    console.log(
-      `[cloud] Cloud Sync: ${
-        syncStatus.enabled
-          ? `Upstash Redis (Ativo${syncStatus.hydratedFromCloud ? ' - Restaurado da nuvem' : ''})`
-          : 'Desativado (apenas local + backup JSON manual)'
-      }`
-    );
+    // Start DB schema migration, demo WAV generation & Upstash Redis hydration AFTER port is open
+    setImmediate(() => {
+      void getSeedReadyPromise().then(() => {
+        try {
+          const syncStatus = getCloudSyncStatus();
+          console.log(
+            `[cloud] Cloud Sync: ${
+              syncStatus.enabled
+                ? `Upstash Redis (Ativo${syncStatus.hydratedFromCloud ? ' - Restaurado da nuvem' : ''})`
+                : 'Desativado (apenas local + backup JSON manual)'
+            }`
+          );
+        } catch (err) {
+          console.error('[cloud] Erro ao consultar status de Cloud Sync:', err);
+        }
+      });
+    });
   });
 }
 

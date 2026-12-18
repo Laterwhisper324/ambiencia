@@ -836,8 +836,22 @@ export function initSchema(): void {
     );
   `);
 
-  // Safe migrations for databases created before Master Profiles existed
-  ensureDefaultProfile();
+  // Safe migrations for databases created before Master Profiles existed:
+  // 1) Guarantee the default profile row exists without querying playlists.profile_id yet
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT OR IGNORE INTO master_profiles (id, name, avatar, color, description, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(
+    DEFAULT_PROFILE_ID,
+    'Mestre Principal',
+    'crown',
+    '#ffffff',
+    'Perfil padrão com as playlists e cenas iniciais da mesa.',
+    now
+  );
+
+  // 2) Add profile_id columns BEFORE any query that reads playlists.profile_id / scene_buttons.profile_id
   ensureColumnExists(
     'playlists',
     'profile_id',
@@ -855,6 +869,8 @@ export function initSchema(): void {
   db.prepare(
     `UPDATE scene_buttons SET profile_id = ? WHERE profile_id IS NULL OR TRIM(profile_id) = ''`
   ).run(DEFAULT_PROFILE_ID);
+
+  ensureDefaultProfile();
 }
 
 export function mapProfileRow(row: MasterProfileRow): MasterProfile {
